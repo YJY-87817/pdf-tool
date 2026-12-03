@@ -44,7 +44,7 @@ app.innerHTML = `
       <span class="brand-name">頁序</span>
       <span class="brand-tag">PDF</span>
     </a>
-    <span class="privacy-badge"><i data-lucide="shield-check"></i><span>檔案只在此裝置處理，不會上傳</span></span>
+    <span class="privacy-badge"><i data-lucide="shield-check"></i><span>本機處理，不上傳</span></span>
     <div class="topbar-actions">
       <button class="button button-quiet" type="button" data-action="add-files" aria-label="加入 PDF">
         <i data-lucide="plus"></i><span>加入 PDF</span>
@@ -101,11 +101,10 @@ app.innerHTML = `
             <span class="paper paper-front"><i data-lucide="file-stack"></i></span>
           </div>
           <h2>把 PDF 拖曳到這裡</h2>
-          <p>合併多份文件、調整頁面順序、旋轉、刪除或拆分，全部在瀏覽器內完成。</p>
+          <p>合併、排序、旋轉、拆分</p>
           <button class="button button-primary button-large" type="button" data-action="add-files">
             <i data-lucide="upload"></i><span>選擇 PDF 檔案</span>
           </button>
-          <span class="file-hint">可一次選擇多個檔案</span>
         </div>
         <div class="page-grid" id="page-grid"></div>
         <div class="drop-overlay" id="drop-overlay"><i data-lucide="upload"></i><strong>放開即可加入 PDF</strong></div>
@@ -113,7 +112,7 @@ app.innerHTML = `
 
       <footer class="editor-footer">
         <span id="document-stats">尚未加入文件</span>
-        <span class="reorder-hint"><i data-lucide="grip-vertical"></i>點選頁面以選取，拖曳即可重新排序（鍵盤：Alt + ←/→）</span>
+        <span class="reorder-hint"><i data-lucide="grip-vertical"></i>拖曳排序</span>
       </footer>
     </section>
   </main>
@@ -126,11 +125,11 @@ app.innerHTML = `
     </div>
     <label class="field-label" for="page-range">頁碼範圍</label>
     <input class="range-input" id="page-range" type="text" autocomplete="off" spellcheck="false">
-    <p class="field-help" id="page-range-help">例如：1-3, 5。頁碼依目前工作區順序。</p>
+    <p class="field-help" id="page-range-help">例如：1-3, 5</p>
     <fieldset class="split-options">
       <legend>輸出方式</legend>
-      <label class="option-row"><input type="radio" name="split-mode" value="extract" checked><span><strong>擷取為一份 PDF</strong><small>將指定頁面合併成單一檔案</small></span></label>
-      <label class="option-row"><input type="radio" name="split-mode" value="zip"><span><strong>每頁分開，打包成 ZIP</strong><small>每一頁產生一份 PDF</small></span></label>
+      <label class="option-row"><input type="radio" name="split-mode" value="extract" checked><span><strong>擷取為一份 PDF</strong></span></label>
+      <label class="option-row"><input type="radio" name="split-mode" value="zip"><span><strong>每頁分開，打包成 ZIP</strong></span></label>
     </fieldset>
     <div class="dialog-actions">
       <button class="button button-quiet" type="button" data-action="close-split">取消</button>
