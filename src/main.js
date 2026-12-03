@@ -258,8 +258,8 @@ app.addEventListener('click', (event) => {
   if (action === 'open-split') {
     document.querySelector('#page-range').value = getDefaultSplitRange()
     document.querySelector('#page-range-help').textContent = state.selectedPages.size
-      ? `已帶入勾選的 ${state.selectedPages.size} 頁，可直接修改。頁碼依目前工作區順序。`
-      : '例如：1-3, 5。頁碼依目前工作區順序。'
+      ? `已帶入勾選的 ${state.selectedPages.size} 頁`
+      : '例如：1-3, 5'
     splitDialog.showModal()
   }
   if (action === 'close-split') splitDialog.close()

@@ -40,7 +40,7 @@ export function renderFiles() {
   const documents = activeDocuments()
   document.querySelector('#file-count').textContent = String(documents.length)
   if (documents.length === 0) {
-    fileList.innerHTML = '<p class="file-list-empty">加入的文件會列在這裡</p>'
+    fileList.innerHTML = '<p class="file-list-empty">尚無文件</p>'
     return
   }
 
@@ -148,7 +148,7 @@ export function renderStatus() {
     : '尚未加入文件')
   document.querySelector('#selection-summary').textContent = selectedCount
     ? `已選取 ${selectedCount} / ${state.pages.length} 頁`
-    : state.pages.length ? '點選頁面以選取' : '尚未加入頁面'
+    : state.pages.length ? '點選頁面' : '尚未加入頁面'
   document.querySelector('[data-action="move-earlier"]').disabled = selectedCount === 0 || state.busy
   document.querySelector('[data-action="move-later"]').disabled = selectedCount === 0 || state.busy
   document.querySelector('[data-action="rotate-selected"]').disabled = selectedCount === 0 || state.busy
