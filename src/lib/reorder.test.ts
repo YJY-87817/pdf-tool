@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { reorderPages, restorePages, shiftPages } from './reorder.js'
+import { reorderPages, restorePages, shiftPages } from './reorder'
 
 const pages = ['a', 'b', 'c', 'd'].map((id) => ({ id }))
-const ids = (list) => list.map((page) => page.id).join('')
+const ids = (list: { id: string }[] | null) => (list ?? []).map((page) => page.id).join('')
 
 describe('reorderPages', () => {
   it('moves a single page before or after the target', () => {

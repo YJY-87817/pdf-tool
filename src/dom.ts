@@ -17,7 +17,14 @@ import {
   createIcons,
 } from 'lucide'
 
-export const app = document.querySelector('#app')
+// 取得必定存在的元素；找不到代表 HTML 結構與程式不一致，直接丟出錯誤。
+export function requireElement<T extends Element = HTMLElement>(selector: string, root: ParentNode = document): T {
+  const element = root.querySelector<T>(selector)
+  if (!element) throw new Error(`找不到元素：${selector}`)
+  return element
+}
+
+export const app = requireElement<HTMLDivElement>('#app')
 
 const iconSet = {
   ArrowLeft,
@@ -139,18 +146,16 @@ app.innerHTML = `
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 `
 
-createIcons({ icons: iconSet, attrs: { 'stroke-width': 1.8 } })
-
-
-export function refreshIcons() {
+export function refreshIcons(): void {
   createIcons({ icons: iconSet, attrs: { 'stroke-width': 1.8 } })
 }
 
 refreshIcons()
 
-export const fileInput = document.querySelector('#file-input')
-export const fileList = document.querySelector('#file-list')
-export const pageGrid = document.querySelector('#page-grid')
-export const emptyState = document.querySelector('#empty-state')
-export const splitDialog = document.querySelector('#split-dialog')
-export const toast = document.querySelector('#toast')
+export const fileInput = requireElement<HTMLInputElement>('#file-input')
+export const fileList = requireElement<HTMLDivElement>('#file-list')
+export const pageGrid = requireElement<HTMLDivElement>('#page-grid')
+export const emptyState = requireElement<HTMLDivElement>('#empty-state')
+export const splitDialog = requireElement<HTMLDialogElement>('#split-dialog')
+export const pageRangeInput = requireElement<HTMLInputElement>('#page-range')
+export const toast = requireElement<HTMLDivElement>('#toast')
