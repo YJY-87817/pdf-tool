@@ -21,7 +21,38 @@ export function loadPdfRuntime(): Promise<PdfRuntime> {
   return pdfRuntimePromise
 }
 
-export async function createPdf(pages: readonly PageItem[]): Promise<Uint8Array> {
+// 匯出時才用 pdf-lib 解析來源檔案。同一次匯出（例如 ZIP 逐頁拆分）共用同一個快取，每份來源只解析一次。
+export type PdfLibCache = Map<string, Promise<PDFDocumentType>>
+
+// 匯出時某份來源讀不到（檔案被移動、刪除或改寫）或 pdf-lib 無法解析。
+export class SourceReadError extends Error {
+  constructor(readonly fileName: string, readonly reason: 'unreadable' | 'unparsable', options?: ErrorOptions) {
+    super(reason === 'unreadable'
+      ? `無法讀取「${fileName}」，檔案可能已被移動或刪除，請重新加入。`
+      : `「${fileName}」的結構無法處理，無法匯出這份文件的頁面。`, options)
+    this.name = 'SourceReadError'
+  }
+}
+
+async function loadPdfLib(documentId: string, cache: PdfLibCache): Promise<PDFDocumentType> {
+  let loading = cache.get(documentId)
+  if (!loading) {
+    const source = findDocument(documentId)
+    if (!source) throw new Error('來源文件已被移除。')
+    const { PDFDocument } = await loadPdfRuntime()
+    const { name: fileName, file } = source
+    loading = file.arrayBuffer()
+      // 檔案在加入後被移動、刪除或改寫時，瀏覽器會拒絕讀取。
+      .catch((error: unknown) => { throw new SourceReadError(fileName, 'unreadable', { cause: error }) })
+      .then((bytes) => PDFDocument.load(bytes).catch((error: unknown) => {
+        throw new SourceReadError(fileName, 'unparsable', { cause: error })
+      }))
+    cache.set(documentId, loading)
+  }
+  return loading
+}
+
+export async function createPdf(pages: readonly PageItem[], cache: PdfLibCache = new Map()): Promise<Uint8Array> {
   const { PDFDocument, degrees } = await loadPdfRuntime()
   const output = await PDFDocument.create()
   // 每份來源文件只呼叫一次 copyPages，共用的字型、圖片才不會被每頁重複複製。
@@ -33,10 +64,9 @@ export async function createPdf(pages: readonly PageItem[]): Promise<Uint8Array>
   }
   const copiedPages = new Map<string, PDFPage>()
   for (const [documentId, indexSet] of indexesByDocument) {
-    const source = findDocument(documentId)
-    if (!source) throw new Error('來源文件已被移除。')
+    const sourcePdf = await loadPdfLib(documentId, cache)
     const indexes = [...indexSet]
-    const copied = await output.copyPages(source.pdfLib, indexes)
+    const copied = await output.copyPages(sourcePdf, indexes)
     indexes.forEach((sourceIndex, position) => copiedPages.set(`${documentId}:${sourceIndex}`, copied[position]))
   }
   for (const page of pages) {

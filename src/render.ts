@@ -2,7 +2,7 @@ import { emptyState, fileList, pageGrid, refreshIcons, requireElement, toast } f
 import { escapeHtml } from './lib/html'
 import { formatBytes } from './lib/format'
 import { activeDocuments, findDocument, state, type PageItem, type SourceDocument } from './state'
-import { thumbKey, thumbObserver, pendingThumbs } from './thumbnails'
+import { cancelThumbnail, thumbKey, thumbObserver } from './thumbnails'
 
 export interface ToastAction {
   label: string
@@ -125,6 +125,7 @@ export function updateCard(card: HTMLElement, page: PageItem, index: number): vo
   // 旋轉角度改變：舊縮圖保留到新縮圖畫好為止；重新觀察以觸發重畫。
   if (card.dataset.wantedKey !== thumbKey(page)) {
     card.dataset.wantedKey = thumbKey(page)
+    cancelThumbnail(card) // 舊角度的繪製不必畫完
     thumbObserver.unobserve(card)
     thumbObserver.observe(card)
   }
@@ -139,7 +140,7 @@ export function renderPages(): void {
   for (const [pageId, card] of cards) {
     if (live.has(pageId)) continue
     thumbObserver.unobserve(card)
-    pendingThumbs.delete(pageId)
+    cancelThumbnail(card)
     card.remove()
     cards.delete(pageId)
   }

@@ -1,4 +1,3 @@
-import type { PDFDocument } from 'pdf-lib'
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist'
 
 export interface SourceDocument {
@@ -7,9 +6,10 @@ export interface SourceDocument {
   name: string
   size: number
   pageCount: number
+  /** 原始檔案。由瀏覽器管理、不佔 JS 記憶體；匯出時才交給 pdf-lib 解析。 */
+  file: File
   pdfJs: PDFDocumentProxy
   loadingTask: PDFDocumentLoadingTask
-  pdfLib: PDFDocument
 }
 
 export interface PageItem {
@@ -54,7 +54,7 @@ export function findDocument(documentId: string): SourceDocument | undefined {
   return state.documents.find((sourceDoc) => sourceDoc.id === documentId)
 }
 
-// 釋放已無任何頁面的來源文件（pdf.js 物件與 pdf-lib 文件）。
+// 釋放已無任何頁面的來源文件（pdf.js 物件）。
 export function pruneEmptyDocuments(): void {
   const used = new Set(state.pages.map((page) => page.documentId))
   for (const sourceDoc of state.documents) if (!used.has(sourceDoc.id)) void sourceDoc.loadingTask.destroy()

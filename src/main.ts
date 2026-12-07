@@ -3,13 +3,18 @@ import { app, fileInput, pageGrid, pageRangeInput, requireElement, splitDialog }
 import { exportFileName, zipEntryName } from './lib/filenames'
 import { PageRangeError, formatPageRange, parsePageRange } from './lib/page-range'
 import { reorderPages, restorePages, shiftPages, type RemovedEntry } from './lib/reorder'
-import { createPdf, loadPdfRuntime } from './pdf-runtime'
+import { SourceReadError, createPdf, loadPdfRuntime, type PdfLibCache } from './pdf-runtime'
 import { hideToast, renderAll, renderPages, renderStatus, setBusy, setLoadingText, setProgress, showToast } from './render'
 import { createId, findDocument, nextColorIndex, pruneEmptyDocuments, state, type PageItem, type SourceDocument } from './state'
 
 function isEncryptedError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false
-  return error.name === 'PasswordException' || error.constructor.name === 'EncryptedPDFError' || /encrypted/i.test(error.message)
+  return error instanceof EncryptedPdfError || (error instanceof Error && error.name === 'PasswordException')
+}
+
+// 匯出失敗時的提示：來源檔案有問題時指出是哪一份，其餘給通用訊息。
+function exportErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof SourceReadError) return error.message
+  return fallback
 }
 
 // ---- 加入檔案 ----
@@ -29,29 +34,39 @@ function addFiles(fileCollection: Iterable<File>): Promise<void> {
   return loadQueue
 }
 
+class EncryptedPdfError extends Error {
+  name = 'EncryptedPdfError'
+}
+
 // 讀取一份 PDF 並加入工作區；失敗時丟出錯誤，由呼叫端彙整。
+// 這裡只用 pdf.js 開檔（縮圖需要）；pdf-lib 留到匯出時才解析，加入大檔時更快、也更省記憶體。
 async function loadFile(file: File): Promise<void> {
-  const bytes = await file.arrayBuffer()
-  const { PDFDocument, pdfjs } = await loadPdfRuntime()
+  const { pdfjs } = await loadPdfRuntime()
   const assetBase = `${import.meta.env.BASE_URL}pdfjs/`
   const loadingTask = pdfjs.getDocument({
-    data: new Uint8Array(bytes.slice(0)),
+    // 這份資料會整個轉交給 pdf.js worker，主執行緒不再保留副本。
+    data: new Uint8Array(await file.arrayBuffer()),
     cMapUrl: `${assetBase}cmaps/`,
     cMapPacked: true,
     standardFontDataUrl: `${assetBase}standard_fonts/`,
     wasmUrl: `${assetBase}wasm/`,
   })
-  // 不使用 ignoreEncryption：加密檔案必須被拒絕，否則匯出的頁面內容會損毀。
-  const [pdfJs, pdfLib] = await Promise.all([loadingTask.promise, PDFDocument.load(bytes)]).catch((loadError: unknown) => {
+  try {
+    const pdfJs = await loadingTask.promise
+    // 加密檔案必須被拒絕：pdf-lib 無法解密，匯出的頁面內容會損毀。
+    // 只限制權限（不需開啟密碼）的檔案 pdf.js 能直接開啟，所以要另外檢查。
+    const { info } = await pdfJs.getMetadata()
+    if ((info as { EncryptFilterName?: string | null }).EncryptFilterName) throw new EncryptedPdfError()
+    const documentId = createId()
+    const colorIndex = nextColorIndex()
+    const sourceDoc: SourceDocument = { id: documentId, colorIndex, name: file.name, size: file.size, pageCount: pdfJs.numPages, file, pdfJs, loadingTask }
+    state.documents.push(sourceDoc)
+    for (let sourceIndex = 0; sourceIndex < sourceDoc.pageCount; sourceIndex += 1) {
+      state.pages.push({ id: createId(), documentId, sourceIndex, rotation: 0 })
+    }
+  } catch (error) {
     void loadingTask.destroy()
-    throw loadError
-  })
-  const documentId = createId()
-  const colorIndex = nextColorIndex()
-  const sourceDoc: SourceDocument = { id: documentId, colorIndex, name: file.name, size: bytes.byteLength, pageCount: pdfJs.numPages, pdfJs, loadingTask, pdfLib }
-  state.documents.push(sourceDoc)
-  for (let sourceIndex = 0; sourceIndex < sourceDoc.pageCount; sourceIndex += 1) {
-    state.pages.push({ id: createId(), documentId, sourceIndex, rotation: 0 })
+    throw error
   }
   renderAll()
 }
@@ -226,7 +241,7 @@ async function exportMergedPdf(): Promise<void> {
     downloadFile(bytes, exportFileName(sourceNamesOf(snapshot), '合併', 'pdf'), 'application/pdf')
     showToast(`已匯出 ${snapshot.length} 頁 PDF。`)
   } catch (error) {
-    showToast('匯出失敗，請確認 PDF 檔案未加密。', true)
+    showToast(exportErrorMessage(error, '匯出失敗，請再試一次。'), true)
     console.error(error)
   } finally {
     setBusy(false)
@@ -245,12 +260,13 @@ async function splitPdf(): Promise<void> {
       // JSZip 只有逐頁拆分才用得到，延後載入。
       const { default: JSZip } = await import('jszip')
       const zip = new JSZip()
+      const cache: PdfLibCache = new Map() // 每份來源只解析一次，不必每頁重來
       for (let index = 0; index < pages.length; index += 1) {
         setProgress(`正在拆分第 ${index + 1} / ${pages.length} 頁…`)
         await new Promise((resolve) => setTimeout(resolve, 0)) // 讓出執行權，進度文字才畫得出來
         const page = pages[index]
         const [sourceName] = sourceNamesOf([page])
-        const bytes = await createPdf([page])
+        const bytes = await createPdf([page], cache)
         zip.file(zipEntryName(index, pages.length, sourceName, page.sourceIndex), bytes)
       }
       setProgress('正在壓縮 ZIP…')
@@ -267,7 +283,7 @@ async function splitPdf(): Promise<void> {
     if (error instanceof PageRangeError) {
       showToast(error.message, true)
     } else {
-      showToast('拆分失敗，請確認 PDF 檔案未加密。', true)
+      showToast(exportErrorMessage(error, '拆分失敗，請再試一次。'), true)
       console.error(error)
     }
   } finally {

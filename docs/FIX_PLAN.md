@@ -72,6 +72,7 @@
 - 現象：很多 PDF 帶有 `/Encrypt`，但只限制列印或編輯，沒有開啟密碼（帳單、公文常見）。pdf.js 能直接開啟這類檔案，pdf-lib 1.17.1 則一律丟出 `EncryptedPDFError`，所以檔案被拒絕，提示卻寫「有密碼保護」，使用者明明不用密碼就能開啟，會覺得莫名其妙。
 - 修正：pdf.js 開檔成功、只有 pdf-lib 判定加密時，改用另一句提示，例如「已加密（限制編輯或列印），目前無法處理」，README 的已知限制也一併寫清楚。是否支援這類檔案屬於新功能，見文末「不在這次範圍」。
 - 驗收：用 qpdf 產生「無開啟密碼、有擁有者密碼」的 PDF，加入時顯示新的提示文字。
+- 進度：E6 之後改由 pdf.js 的 `EncryptFilterName` 判斷加密，這類檔案仍被拒絕，提示也仍是「有密碼保護」。測試檔已有 `e2e/fixtures/owner-only-encrypted.pdf`，改提示時只需調整測試的預期文字。
 
 #### E5. 鍵盤 `Alt + ←/→` 只移動聚焦的那一頁，和工具列、拖曳的行為不一致 — 程式碼判讀
 
@@ -81,25 +82,30 @@
 
 ### P3：效能與記憶體
 
-#### E6. 每份來源檔在記憶體中保留多份，且加入時就完整解析 — 程式碼判讀
+#### E6. 每份來源檔在記憶體中保留多份，且加入時就完整解析 — 已實測，已修正
 
 - 位置：`src/main.ts` 的 `addFiles`、`src/state.ts` 的 `SourceDocument.pdfLib`
 - 現象：加入檔案時，`file.arrayBuffer()` 讀一份，`bytes.slice(0)` 再複製一份交給 pdf.js worker，同時 `PDFDocument.load(bytes)` 完整解析成 pdf-lib 物件並一直保留到文件移除。大檔會佔用數倍於檔案大小的記憶體；而 pdf-lib 的完整解析也是加入大檔時最慢的一步，結果卻要到匯出才用得到。
 - 修正：`SourceDocument` 改存 `File`（由瀏覽器管理，不佔 JS heap），加入時只用 pdf.js 開檔（加密判斷交給 pdf.js 與 E4 的檢查）；匯出時才以 pdf-lib 載入需要的來源，並快取到匯出結束。
 - 驗收：加入 200 MB 的 PDF 時，加入耗時與 JS heap 明顯下降；匯出結果不變（e2e 驗證頁數與旋轉）。
+- 修正結果：`SourceDocument` 改存 `File`，加入時只用 pdf.js 開檔，資料直接轉交 worker；匯出時才以 pdf-lib 解析，同一次匯出共用快取（ZIP 逐頁拆分每份來源只解析一次）。加密檢查改用 pdf.js 回報的 `EncryptFilterName`。匯出時讀不到或解析不了來源檔，提示會指出是哪一份。
+- 實測：以 47.7 MB、1,500 頁的 PDF 在 Chromium 比較修正前後（各兩次）。加入後主執行緒記憶體（JS heap 加 ArrayBuffer）由約 57 MB 降到約 6.5 MB，其中 ArrayBuffer 由 48.6 MB 降到 1.4 MB；加入耗時由約 570 ms 降到約 400 ms；合併匯出耗時不變（約 5 秒，主要花在 `save()`）。
+- 副作用：匯出時才讀取原始檔案，加入後若移動、刪除或改寫原檔，匯出會失敗並提示重新加入（已寫入 README）。pdf.js 能開、但 pdf-lib 解析不了的檔案，現在要到匯出時才會發現。
 
-#### E7. 縮圖畫完後沒有釋放 pdf.js 的頁面資源 — 程式碼判讀
+#### E7. 縮圖畫完後沒有釋放 pdf.js 的頁面資源 — 程式碼判讀，已修正
 
 - 位置：`src/thumbnails.ts` 的 `drawCardThumbnail`
 - 現象：canvas 已有釋放機制（C1），但 `pdfPage` 在 pdf.js 內仍保留解析後的運算清單與圖片。捲過上千頁的文件後，這部分記憶體只會增加，要到移除文件時才釋放。
 - 修正：畫完並複製到卡片 canvas 後呼叫 `pdfPage.cleanup()`。
 - 驗收：在 1,500 頁文件中從頭捲到尾，Chrome 工作管理員中的記憶體不再隨頁數持續成長。
+- 修正結果：每次繪製結束（成功、取消或失敗）都呼叫 `pdfPage.cleanup()`。記憶體下降幅度尚未量測。
 
-#### E8. 已開始的縮圖繪製不會取消（C2 剩下的部分）— 程式碼判讀
+#### E8. 已開始的縮圖繪製不會取消（C2 剩下的部分）— 程式碼判讀，已修正
 
 - 位置：`src/thumbnails.ts` 的 `drawCardThumbnail`
 - 現象：快速捲動時，已開始的繪製會跑完才丟棄結果，佔住並行上限，新進入畫面的頁面要等它們結束。
 - 修正：保留 `pdfPage.render()` 回傳的 `RenderTask`，卡片離開可視範圍或被移除時呼叫 `cancel()`，並忽略 `RenderingCancelledException`。
+- 修正結果：新增 `cancelThumbnail`，在卡片離開可視範圍、被移除或旋轉時取消繪製；`getPage` 回來後若卡片已不需要，就不開始繪製。實測在 300 頁文件中快速捲到底，取消了 21 次繪製，最後一頁的縮圖仍正常畫出。e2e：`thumbnails keep up after scrolling quickly through a long document`。
 
 ### P4：工程品質
 
@@ -120,6 +126,7 @@
 - 位置：`e2e/smoke.spec.ts`
 - 現象：目前沒有測到：中文（未內嵌字型）PDF 的縮圖、加密 PDF 被拒絕的提示、ZIP 拆分的檔案內容、復原期限過後的狀態（E1）、移除文件與復原的互動（E2）。A1、E1、E2 這類問題回歸時不會被 CI 發現。
 - 修正：與 E1、E2 一起補上對應測試；測試用 PDF 以 pdf-lib 產生或放進 `e2e/fixtures/`。
+- 進度：E1、E2、E3、加密 PDF（含只限制權限的檔案，`e2e/fixtures/`）與 ZIP 拆分已有測試。中文縮圖仍未涵蓋。
 
 #### E12. 沒有 Content Security Policy — 程式碼判讀
 
@@ -132,7 +139,7 @@
 | 階段 | 內容 | 項目 | 規模 |
 | --- | --- | --- | --- |
 | 6 | 復原提示與加入檔案的狀態 | E1、E2、E3，以及 E11 的對應測試（已完成） | 小 |
-| 7 | 記憶體與效能 | E6、E7、E8 | 中 |
+| 7 | 記憶體與效能 | E6、E7、E8（已完成） | 中 |
 | 8 | 收尾 | E4、E5、E9、E10、E12 | 小 |
 
 - 階段 6 都是使用者會直接碰到的問題，改動集中在 `main.ts` 與 `render.ts`，先修。
