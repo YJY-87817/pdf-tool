@@ -1,10 +1,143 @@
 # 頁序 PDF：問題盤點與修正規劃
 
-- 檢查日期：2026-11-11
-- 檢查基準：`main` @ `4a55821`
-- 檢查範圍：`src/main.js`（現已拆分並改寫為 `src/*.ts`）、`src/app.css`、`index.html`、`vite.config.js`（現為 `vite.config.ts`）、`package.json`、`.github/workflows/deploy.yml`、`README.md`
-- 檢查方式：逐行閱讀全部原始碼；`npm ci`、`npm run build`、`npm audit`；以 Chromium 載入 production build，用自製測試 PDF 實際操作。
+- 檢查日期：2026-11-11（初次盤點）、2026-12-07（複查，見下一節）
+- 初次盤點基準：`main` @ `4a55821`
+- 初次盤點範圍：`src/main.js`（現已拆分並改寫為 `src/*.ts`）、`src/app.css`、`index.html`、`vite.config.js`（現為 `vite.config.ts`）、`package.json`、`.github/workflows/deploy.yml`、`README.md`
+- 初次盤點方式：逐行閱讀全部原始碼；`npm ci`、`npm run build`、`npm audit`；以 Chromium 載入 production build，用自製測試 PDF 實際操作。
 - 位置標示：原本指向 `src/main.js` 的行號，已改為對應到目前 TypeScript 原始碼的檔案與函式名稱（程式已拆成多個模組，舊行號不再適用）。CSS 與 HTML 的行號仍以檢查當時為準。
+
+## 2026-12-07 複查
+
+- 檢查基準：`main` @ `5d92741`（已改用 TypeScript）
+- 檢查範圍：`src/` 全部 `.ts` 與 `app.css`、`index.html`、`vite.config.ts`、`playwright.config.ts`、`e2e/`、`.github/workflows/`、`package.json`
+- 檢查方式：逐行閱讀全部原始碼；`npm ci`、`npm run typecheck`、`npm run lint`、`npm test`、`npm run build`、`npm run test:e2e` 全數通過；`npm audit`；以 Chromium 載入 production build，用自製 PDF 重現下列「已實測」項目。
+
+### 結論
+
+初次盤點的 22 項中，20 項已完成，2 項部分完成（C2、C3），都不影響正確性。這次新找到 12 項，同樣沒有會讓匯出內容錯誤的問題。最該先修的是 **E1、E2**：兩者都和刪除後的「復原」提示有關，已在瀏覽器重現，修正範圍都很小。
+
+| 優先度 | 數量 | 項目 |
+| --- | --- | --- |
+| P1 | 2 | E1、E2 |
+| P2 | 3 | E3、E4、E5 |
+| P3 | 3 | E6、E7、E8 |
+| P4 | 4 | E9、E10、E11、E12 |
+
+### 初次盤點項目的狀態
+
+| 項目 | 狀態 | 說明 |
+| --- | --- | --- |
+| A1–A5 | 已完成 | cMap／標準字型／wasm 由 `vite.config.ts` 提供；`PageRangeError` 分流；空文件清理；讀取進度；失敗清單。 |
+| B1–B8 | 已完成 | 以 `page.id` 為 key 局部更新；`aria-label`；縮圖乘上 `devicePixelRatio`；刪除可復原；前移／後移按鈕；頁碼範圍正規化；插入線與多頁拖影。B6 仍未在 iOS Safari／Android Chrome 實機測試。 |
+| C1 | 已完成 | 不再有 `thumbCache`；離開可視範圍的卡片會釋放 canvas。 |
+| C2 | 部分完成 | 已有並行上限 3 的佇列，卡片離開範圍會移出佇列；但已開始的 `render()` 不會取消，只是畫完後丟棄。見 E8。 |
+| C3 | 部分完成 | ZIP 模式已顯示「第 n / N 頁」；pdf-lib 仍在主執行緒，已寫入 README「已知限制」。 |
+| C4 | 已完成 | JSZip 動態匯入、60 秒後 revoke、匯出使用快照。 |
+| D1–D4 | 已完成 | 系統字型、無第三方請求（e2e 有驗證）；Vitest、ESLint、CI、Playwright；拆成模組並改用 TypeScript；README 已知限制。 |
+| D5 | 已完成 | `theme-color`、品牌連結、ZIP 與下載檔名、`100dvh`、套件命名與 LICENSE 皆已處理。相依套件又有新版，見 E10。 |
+
+### P1：功能錯誤
+
+#### E1. 復原期限過後，看不見的提示仍會攔截點擊與鍵盤焦點 — 已實測
+
+- 位置：`src/render.ts` 的 `showToast`、`src/app.css` 的 `.toast-actionable`
+- 現象：刪除頁面後出現「已刪除 n 頁。復原」。8 秒後提示淡出，但只移除了 `toast-visible`，`toast-actionable`（`pointer-events: auto`）還在，看不見的「復原」按鈕也還在。實測期限過後，畫面底部中央約 200×58 px 的範圍點下去，命中的仍是 `#toast`，底下的頁面卡片點不到；用 Tab 也會停在這顆看不見的按鈕上。
+- 修正：隱藏提示時一併移除 `toast-actionable` 和按鈕（`toastTimer` 到期與點擊「復原」時都要做）；或把 `pointer-events: auto` 只套在 `.toast-visible.toast-actionable`，並對隱藏中的提示加上 `inert`。
+- 驗收：期限過後 `document.elementFromPoint` 在原提示位置命中底下的內容；Tab 不會停在隱藏的按鈕上。
+
+#### E2. 移除來源文件後，「復原」按鈕仍顯示但已失效，刪除的頁面無聲消失 — 已實測
+
+- 位置：`src/main.ts` 的 `removeDocument`（呼叫 `finalizeUndo`）
+- 現象：刪除 b.pdf 的一頁後，在復原期限內移除 a.pdf：`finalizeUndo` 清掉了復原資料，但提示仍顯示「已刪除 1 頁。復原」。按下「復原」沒有任何反應，也沒有任何說明。
+- 修正：二擇一。
+  1. 移除文件時只丟掉屬於該文件的復原項目，其餘仍可復原（較符合預期）。
+  2. 若要維持現狀，`finalizeUndo` 時一併關閉復原提示（與 E1 共用同一個「隱藏提示」函式）。
+- 驗收：上述操作後，按「復原」能找回 b.pdf 的那一頁；或提示已關閉、不再出現失效按鈕。
+
+### P2：體驗與正確性
+
+#### E3. 同時加入多批檔案時，讀取提示提早消失 — 已實測
+
+- 位置：`src/main.ts` 的 `addFiles`、`fileInput` 的 `change` 與 `window` 的 `drop`
+- 現象：大檔案還在讀取時，再拖入一個小檔案，兩次 `addFiles` 會交錯執行。小檔案讀完時呼叫 `setLoadingText('')`，頁尾變成「共 1 頁，來自 1 份文件」，但前一批的大檔案其實還在讀取。來源文件加入的順序也會和使用者加入的順序不同（實測先拖入的 big1.pdf 排在後拖入的 small.pdf 之後）。
+- 修正：把 `addFiles` 串成佇列（保留一個 `Promise` 鏈，新的一批接在後面），讀取提示改顯示佇列的總進度；順序也就和加入順序一致。
+- 驗收：讀取大檔時再拖入小檔，頁尾持續顯示讀取進度直到全部完成；側欄順序與加入順序相同。
+
+#### E4. 只限制權限的加密 PDF 被當成「有密碼保護」拒絕 — 程式碼判讀
+
+- 位置：`src/main.ts` 的 `addFiles`、`isEncryptedError`
+- 現象：很多 PDF 帶有 `/Encrypt`，但只限制列印或編輯，沒有開啟密碼（帳單、公文常見）。pdf.js 能直接開啟這類檔案，pdf-lib 1.17.1 則一律丟出 `EncryptedPDFError`，所以檔案被拒絕，提示卻寫「有密碼保護」，使用者明明不用密碼就能開啟，會覺得莫名其妙。
+- 修正：pdf.js 開檔成功、只有 pdf-lib 判定加密時，改用另一句提示，例如「已加密（限制編輯或列印），目前無法處理」，README 的已知限制也一併寫清楚。是否支援這類檔案屬於新功能，見文末「不在這次範圍」。
+- 驗收：用 qpdf 產生「無開啟密碼、有擁有者密碼」的 PDF，加入時顯示新的提示文字。
+
+#### E5. 鍵盤 `Alt + ←/→` 只移動聚焦的那一頁，和工具列、拖曳的行為不一致 — 程式碼判讀
+
+- 位置：`src/main.ts` 的 `pageGrid` `keydown` 處理
+- 現象：拖曳與「前移／後移」都會一起移動所有已選取的頁面，`Alt + ←/→` 卻只交換聚焦的那一頁，即使它屬於多頁選取也一樣。
+- 修正：聚焦的頁面在選取中時改呼叫 `shiftPages`（與工具列共用），否則維持只移動單頁。
+
+### P3：效能與記憶體
+
+#### E6. 每份來源檔在記憶體中保留多份，且加入時就完整解析 — 程式碼判讀
+
+- 位置：`src/main.ts` 的 `addFiles`、`src/state.ts` 的 `SourceDocument.pdfLib`
+- 現象：加入檔案時，`file.arrayBuffer()` 讀一份，`bytes.slice(0)` 再複製一份交給 pdf.js worker，同時 `PDFDocument.load(bytes)` 完整解析成 pdf-lib 物件並一直保留到文件移除。大檔會佔用數倍於檔案大小的記憶體；而 pdf-lib 的完整解析也是加入大檔時最慢的一步，結果卻要到匯出才用得到。
+- 修正：`SourceDocument` 改存 `File`（由瀏覽器管理，不佔 JS heap），加入時只用 pdf.js 開檔（加密判斷交給 pdf.js 與 E4 的檢查）；匯出時才以 pdf-lib 載入需要的來源，並快取到匯出結束。
+- 驗收：加入 200 MB 的 PDF 時，加入耗時與 JS heap 明顯下降；匯出結果不變（e2e 驗證頁數與旋轉）。
+
+#### E7. 縮圖畫完後沒有釋放 pdf.js 的頁面資源 — 程式碼判讀
+
+- 位置：`src/thumbnails.ts` 的 `drawCardThumbnail`
+- 現象：canvas 已有釋放機制（C1），但 `pdfPage` 在 pdf.js 內仍保留解析後的運算清單與圖片。捲過上千頁的文件後，這部分記憶體只會增加，要到移除文件時才釋放。
+- 修正：畫完並複製到卡片 canvas 後呼叫 `pdfPage.cleanup()`。
+- 驗收：在 1,500 頁文件中從頭捲到尾，Chrome 工作管理員中的記憶體不再隨頁數持續成長。
+
+#### E8. 已開始的縮圖繪製不會取消（C2 剩下的部分）— 程式碼判讀
+
+- 位置：`src/thumbnails.ts` 的 `drawCardThumbnail`
+- 現象：快速捲動時，已開始的繪製會跑完才丟棄結果，佔住並行上限，新進入畫面的頁面要等它們結束。
+- 修正：保留 `pdfPage.render()` 回傳的 `RenderTask`，卡片離開可視範圍或被移除時呼叫 `cancel()`，並忽略 `RenderingCancelledException`。
+
+### P4：工程品質
+
+#### E9. 縮圖失敗後的狀態不會復原 — 程式碼判讀
+
+- 位置：`src/thumbnails.ts` 的 `drawCardThumbnail`、`releaseThumbnail`
+- 現象：繪製失敗時，`.preview-loading` 的內容被換成「無法預覽」且不再還原。之後卡片捲出再捲回時，`releaseThumbnail` 顯示的是這段錯誤文字而不是載入動畫；重試成功後錯誤文字也只是被隱藏。
+- 修正：錯誤訊息改用獨立元素或 class 切換，開始繪製時重設回載入狀態。
+
+#### E10. 開發用相依套件有已知弱點，多個套件有新版 — 已實測
+
+- 位置：`package.json`、`package-lock.json`
+- 現象：`npm audit` 回報 4 項（1 critical、3 moderate），都來自 ESLint 的相依套件（`cross-spawn`、`minimatch`），只在開發與 CI 使用；`npm audit --omit=dev` 為 0，上線網站不受影響。另外 `vite` 8.4.1、`eslint` 10.16.0、`lucide` 1.88.0、`@playwright/test` 1.65.2、`vitest` 5.1.2 都有新版。
+- 修正：`npm audit fix` 並升級上述套件，跑完整檢查（含 e2e）後合併。`typescript` 7 是主要版本更新，另案評估。
+
+#### E11. 端對端測試缺少幾個關鍵情境 — 程式碼判讀
+
+- 位置：`e2e/smoke.spec.ts`
+- 現象：目前沒有測到：中文（未內嵌字型）PDF 的縮圖、加密 PDF 被拒絕的提示、ZIP 拆分的檔案內容、復原期限過後的狀態（E1）、移除文件與復原的互動（E2）。A1、E1、E2 這類問題回歸時不會被 CI 發現。
+- 修正：與 E1、E2 一起補上對應測試；測試用 PDF 以 pdf-lib 產生或放進 `e2e/fixtures/`。
+
+#### E12. 沒有 Content Security Policy — 程式碼判讀
+
+- 位置：`index.html`
+- 現象：「不會向第三方發出請求」目前只靠程式碼自律和 e2e 檢查，瀏覽器層沒有強制。
+- 修正：加上 `<meta http-equiv="Content-Security-Policy">`，例如 `default-src 'self'; img-src 'self' blob: data:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'`；需確認 pdf.js worker、wasm 與 Vite 開發伺服器都能正常運作（開發模式可只在建置時注入）。
+
+### 建議的執行順序
+
+| 階段 | 內容 | 項目 | 規模 |
+| --- | --- | --- | --- |
+| 6 | 復原提示與加入檔案的狀態 | E1、E2、E3，以及 E11 的對應測試 | 小 |
+| 7 | 記憶體與效能 | E6、E7、E8 | 中 |
+| 8 | 收尾 | E4、E5、E9、E10、E12 | 小 |
+
+- 階段 6 都是使用者會直接碰到的問題，改動集中在 `main.ts` 與 `render.ts`，先修。
+- E6 改變了來源文件的保存方式，會影響 E4 的加密判斷，所以 E4 排在 E6 之後。
+
+---
+
+## 以下為 2026-11-11 初次盤點
 
 ## 總結
 
