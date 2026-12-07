@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
+import JSZip from 'jszip'
 import { PDFDocument } from 'pdf-lib'
 
 declare global {
@@ -188,4 +189,54 @@ test('files added while others are loading are queued in order', async ({ page }
   expect(await page.$$eval('.source-details strong', (names) => names.map((name) => name.textContent))).toEqual(['big.pdf', 'small.pdf'])
   const totals = (await page.evaluate(() => window.__statsLog)).filter((text) => text.startsWith('共'))
   expect(totals).toEqual(['共 601 頁，來自 2 份文件'])
+})
+
+test('rejects encrypted PDFs, including ones that open without a password', async ({ page }) => {
+  await page.goto('./')
+  // 兩個測試檔以 pypdf 產生（RC4-128）：一個沒有開啟密碼、只限制權限，一個需要密碼才能開啟。
+  const fixture = async (name: string) => ({ name, mimeType: 'application/pdf', buffer: await readFile(new URL(`./fixtures/${name}`, import.meta.url)) })
+  await page.setInputFiles('#file-input', [
+    await fixture('owner-only-encrypted.pdf'),
+    await fixture('password-encrypted.pdf'),
+    { name: 'ok.pdf', mimeType: 'application/pdf', buffer: await makePdf(1) },
+  ])
+  await expect(page.locator('#toast')).toContainText('2 個無法讀取')
+  await expect(page.locator('#toast')).toContainText('「owner-only-encrypted.pdf」有密碼保護')
+  await expect(page.locator('#toast')).toContainText('「password-encrypted.pdf」有密碼保護')
+  await expect(page.locator('.page-card')).toHaveCount(1)
+})
+
+test('ZIP split parses each source once and exports one page per file', async ({ page }) => {
+  await page.goto('./')
+  await page.setInputFiles('#file-input', [
+    { name: 'a.pdf', mimeType: 'application/pdf', buffer: await makePdf(3) },
+    { name: 'b.pdf', mimeType: 'application/pdf', buffer: await makePdf(2) },
+  ])
+  await expect(page.locator('.page-card')).toHaveCount(5)
+  await page.click('[data-action="open-split"]')
+  await page.fill('#page-range', '2-4')
+  await page.check('input[name="split-mode"][value="zip"]')
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('[data-action="confirm-split"]')])
+  const zip = await JSZip.loadAsync(await readFile(await download.path()))
+  const names = Object.keys(zip.files).sort()
+  expect(names).toEqual(['001-a-p2.pdf', '002-a-p3.pdf', '003-b-p1.pdf'])
+  for (const name of names) {
+    const entry = await PDFDocument.load(await zip.files[name].async('uint8array'))
+    expect(entry.getPageCount()).toBe(1)
+  }
+})
+
+test('thumbnails keep up after scrolling quickly through a long document', async ({ page }) => {
+  const pageErrors: string[] = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+  await page.goto('./')
+  await page.setInputFiles('#file-input', [{ name: 'long.pdf', mimeType: 'application/pdf', buffer: await makePdf(300) }])
+  await expect(page.locator('.page-card')).toHaveCount(300)
+  // 一路捲到底：途中開始的繪製會被取消，最後畫面上的縮圖仍要畫出來，且不能出現「無法預覽」。
+  for (let step = 0; step < 10; step += 1) await page.mouse.wheel(0, 4000)
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
+  const last = page.locator('.page-card').last()
+  await expect.poll(() => last.locator('canvas').evaluate((canvas: HTMLCanvasElement) => canvas.width), { timeout: 15_000 }).toBeGreaterThan(0)
+  await expect(page.locator('.preview-error')).toHaveCount(0)
+  expect(pageErrors).toEqual([])
 })
