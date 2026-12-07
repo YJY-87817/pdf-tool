@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -46,5 +47,16 @@ jobs:
         with:
           path: ./dist
 
+  # 部署獨立成一個工作（GitHub 官方範本的做法）：上傳的 artifact 在下一個工作開始前就已可查詢，
+  # 重跑失敗的部署時也只會重跑這一步，不會再上傳一份同名的 github-pages artifact。
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
       - name: Deploy to GitHub Pages
+        id: deployment
         uses: actions/deploy-pages@v5
