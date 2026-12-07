@@ -4,7 +4,7 @@ import { exportFileName, zipEntryName } from './lib/filenames'
 import { PageRangeError, formatPageRange, parsePageRange } from './lib/page-range'
 import { reorderPages, restorePages, shiftPages, type RemovedEntry } from './lib/reorder'
 import { createPdf, loadPdfRuntime } from './pdf-runtime'
-import { renderAll, renderPages, renderStatus, setBusy, setLoadingText, setProgress, showToast } from './render'
+import { hideToast, renderAll, renderPages, renderStatus, setBusy, setLoadingText, setProgress, showToast } from './render'
 import { createId, findDocument, nextColorIndex, pruneEmptyDocuments, state, type PageItem, type SourceDocument } from './state'
 
 function isEncryptedError(error: unknown): boolean {
@@ -12,49 +12,73 @@ function isEncryptedError(error: unknown): boolean {
   return error.name === 'PasswordException' || error.constructor.name === 'EncryptedPDFError' || /encrypted/i.test(error.message)
 }
 
-async function addFiles(fileCollection: Iterable<File>): Promise<void> {
+// ---- 加入檔案 ----
+// 每一批檔案排進同一個佇列依序讀取：讀取進度涵蓋所有尚未完成的批次，加入順序也與使用者操作一致。
+let loadQueue: Promise<void> = Promise.resolve()
+const loadProgress = { done: 0, total: 0 }
+
+function addFiles(fileCollection: Iterable<File>): Promise<void> {
   const pdfFiles = [...fileCollection].filter((file) => file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'))
   if (pdfFiles.length === 0) {
     showToast('請選擇 PDF 檔案。', true)
-    return
+    return loadQueue
   }
+  loadProgress.total += pdfFiles.length
+  // 某一批意外失敗時，佇列仍要能繼續處理後面的批次。
+  loadQueue = loadQueue.then(() => loadFiles(pdfFiles)).catch((error: unknown) => console.error(error))
+  return loadQueue
+}
 
+// 讀取一份 PDF 並加入工作區；失敗時丟出錯誤，由呼叫端彙整。
+async function loadFile(file: File): Promise<void> {
+  const bytes = await file.arrayBuffer()
+  const { PDFDocument, pdfjs } = await loadPdfRuntime()
+  const assetBase = `${import.meta.env.BASE_URL}pdfjs/`
+  const loadingTask = pdfjs.getDocument({
+    data: new Uint8Array(bytes.slice(0)),
+    cMapUrl: `${assetBase}cmaps/`,
+    cMapPacked: true,
+    standardFontDataUrl: `${assetBase}standard_fonts/`,
+    wasmUrl: `${assetBase}wasm/`,
+  })
+  // 不使用 ignoreEncryption：加密檔案必須被拒絕，否則匯出的頁面內容會損毀。
+  const [pdfJs, pdfLib] = await Promise.all([loadingTask.promise, PDFDocument.load(bytes)]).catch((loadError: unknown) => {
+    void loadingTask.destroy()
+    throw loadError
+  })
+  const documentId = createId()
+  const colorIndex = nextColorIndex()
+  const sourceDoc: SourceDocument = { id: documentId, colorIndex, name: file.name, size: bytes.byteLength, pageCount: pdfJs.numPages, pdfJs, loadingTask, pdfLib }
+  state.documents.push(sourceDoc)
+  for (let sourceIndex = 0; sourceIndex < sourceDoc.pageCount; sourceIndex += 1) {
+    state.pages.push({ id: createId(), documentId, sourceIndex, rotation: 0 })
+  }
+  renderAll()
+}
+
+async function loadFiles(pdfFiles: File[]): Promise<void> {
   let addedCount = 0
-  const failures = []
-  for (const [fileIndex, file] of pdfFiles.entries()) {
-    setLoadingText(`正在讀取 ${fileIndex + 1} / ${pdfFiles.length}：${file.name}`)
-    try {
-      const bytes = await file.arrayBuffer()
-      const { PDFDocument, pdfjs } = await loadPdfRuntime()
-      const assetBase = `${import.meta.env.BASE_URL}pdfjs/`
-      const loadingTask = pdfjs.getDocument({
-        data: new Uint8Array(bytes.slice(0)),
-        cMapUrl: `${assetBase}cmaps/`,
-        cMapPacked: true,
-        standardFontDataUrl: `${assetBase}standard_fonts/`,
-        wasmUrl: `${assetBase}wasm/`,
-      })
-      // 不使用 ignoreEncryption：加密檔案必須被拒絕，否則匯出的頁面內容會損毀。
-      const [pdfJs, pdfLib] = await Promise.all([loadingTask.promise, PDFDocument.load(bytes)]).catch((loadError: unknown) => {
-        void loadingTask.destroy()
-        throw loadError
-      })
-      const documentId = createId()
-      const colorIndex = nextColorIndex()
-      const sourceDoc: SourceDocument = { id: documentId, colorIndex, name: file.name, size: bytes.byteLength, pageCount: pdfJs.numPages, pdfJs, loadingTask, pdfLib }
-      state.documents.push(sourceDoc)
-      for (let sourceIndex = 0; sourceIndex < sourceDoc.pageCount; sourceIndex += 1) {
-        state.pages.push({ id: createId(), documentId, sourceIndex, rotation: 0 })
+  const failures: string[] = []
+  try {
+    for (const file of pdfFiles) {
+      loadProgress.done += 1
+      setLoadingText(`正在讀取 ${loadProgress.done} / ${loadProgress.total}：${file.name}`)
+      try {
+        await loadFile(file)
+        addedCount += 1
+      } catch (error) {
+        failures.push(`「${file.name}」${isEncryptedError(error) ? '有密碼保護' : '檔案損毀或格式不符'}`)
+        console.error(error)
       }
-      addedCount += 1
-      renderAll()
-    } catch (error) {
-      failures.push(`「${file.name}」${isEncryptedError(error) ? '有密碼保護' : '檔案損毀或格式不符'}`)
-      console.error(error)
+    }
+  } finally {
+    // 佇列裡還有其他批次時，讀取提示要保留到全部讀完。
+    if (loadProgress.done >= loadProgress.total) {
+      loadProgress.done = 0
+      loadProgress.total = 0
+      setLoadingText('')
     }
   }
-
-  setLoadingText('')
 
   if (failures.length > 0) {
     const added = addedCount > 0 ? `已加入 ${addedCount} 個 PDF；` : ''
@@ -78,10 +102,14 @@ function togglePage(pageId: string): void {
 
 function removeDocument(documentId: string): void {
   if (state.busy) return
-  finalizeUndo()
+  const source = findDocument(documentId)
+  if (!source) return
   state.pages = state.pages.filter((page) => page.documentId !== documentId)
   state.selectedPages = new Set([...state.selectedPages].filter((pageId) => state.pages.some((page) => page.id === pageId)))
-  pruneEmptyDocuments()
+  // 只釋放被移除的文件；其他文件剛刪掉的頁面仍可在期限內復原。
+  void source.loadingTask.destroy()
+  state.documents = state.documents.filter((sourceDoc) => sourceDoc.id !== documentId)
+  dropUndoEntries(documentId)
   renderAll()
 }
 
@@ -91,6 +119,7 @@ const UNDO_WINDOW_MS = 8000
 interface PendingUndo {
   entries: RemovedEntry<PageItem>[]
   timer: ReturnType<typeof setTimeout>
+  expiresAt: number
 }
 let undo: PendingUndo | null = null
 
@@ -99,6 +128,25 @@ function finalizeUndo(): void {
   clearTimeout(undo.timer)
   undo = null
   pruneEmptyDocuments()
+}
+
+function showUndoToast(count: number, duration: number): void {
+  showToast(`已刪除 ${count} 頁。`, false, duration, { label: '復原', onClick: undoDelete })
+}
+
+// 來源文件被移除後，它的頁面無法再復原：從復原清單拿掉，並更新提示上的頁數。
+function dropUndoEntries(documentId: string): void {
+  if (!undo) return
+  const remaining = undo.entries.filter(({ page }) => page.documentId !== documentId)
+  if (remaining.length === undo.entries.length) return
+  if (remaining.length === 0) {
+    clearTimeout(undo.timer)
+    undo = null
+    hideToast()
+    return
+  }
+  undo.entries = remaining
+  showUndoToast(remaining.length, Math.max(0, undo.expiresAt - Date.now()))
 }
 
 function deleteSelectedPages(): void {
@@ -111,8 +159,8 @@ function deleteSelectedPages(): void {
   state.pages = state.pages.filter((page) => !state.selectedPages.has(page.id))
   state.selectedPages.clear()
   renderAll()
-  undo = { entries, timer: setTimeout(finalizeUndo, UNDO_WINDOW_MS) }
-  showToast(`已刪除 ${entries.length} 頁。`, false, UNDO_WINDOW_MS, { label: '復原', onClick: undoDelete })
+  undo = { entries, timer: setTimeout(finalizeUndo, UNDO_WINDOW_MS), expiresAt: Date.now() + UNDO_WINDOW_MS }
+  showUndoToast(entries.length, UNDO_WINDOW_MS)
 }
 
 function undoDelete(): void {
@@ -278,9 +326,10 @@ pageRangeInput.addEventListener('keydown', (event) => {
   }
 })
 
-fileInput.addEventListener('change', async () => {
-  await addFiles(fileInput.files ?? [])
-  fileInput.value = ''
+fileInput.addEventListener('change', () => {
+  const files = [...(fileInput.files ?? [])]
+  fileInput.value = '' // 立刻清空，讀取期間也能再選同一個檔案
+  void addFiles(files)
 })
 
 // 依游標在卡片左半或右半，決定插入點在目標之前或之後。
@@ -380,11 +429,11 @@ window.addEventListener('dragleave', (event) => {
   if (!event.relatedTarget) app.classList.remove('is-file-dragging')
 })
 
-window.addEventListener('drop', async (event) => {
+window.addEventListener('drop', (event) => {
   app.classList.remove('is-file-dragging')
   if (event.dataTransfer?.files.length) {
     event.preventDefault()
-    await addFiles(event.dataTransfer.files)
+    void addFiles(event.dataTransfer.files)
   }
 })
 

@@ -5,6 +5,7 @@ import { PDFDocument } from 'pdf-lib'
 declare global {
   interface Window {
     __cards: HTMLElement[]
+    __statsLog: string[]
   }
 }
 
@@ -114,4 +115,77 @@ test('undo delete, move buttons, drop indicator and loading text', async ({ page
   await expect(target).toHaveClass(/is-drop-before/)
   await page.locator('.page-card').nth(0).dispatchEvent('dragend')
   await expect(page.locator('.is-drop-before, .is-drop-after')).toHaveCount(0)
+})
+
+test('undo toast stops intercepting clicks after it expires', async ({ page }) => {
+  await page.clock.install()
+  await page.goto('./')
+  await page.setInputFiles('#file-input', [{ name: 'a.pdf', mimeType: 'application/pdf', buffer: await makePdf(3) }])
+  await expect(page.locator('.page-card')).toHaveCount(3)
+  await page.locator('.page-check').nth(0).click()
+  await page.click('[data-action="delete-selected"]')
+  await expect(page.locator('.toast-action')).toBeVisible()
+
+  await page.clock.fastForward(9000)
+  await expect(page.locator('#toast')).not.toHaveClass(/toast-visible/)
+  // 原提示位置的點擊要落到底下的內容，隱藏的「復原」按鈕也不能被聚焦。
+  const hit = await page.evaluate(() => {
+    const box = document.querySelector('#toast')!.getBoundingClientRect()
+    return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest('#toast') !== null
+  })
+  expect(hit).toBe(false)
+  expect(await page.evaluate(() => (document.querySelector('#toast') as HTMLElement).inert)).toBe(true)
+})
+
+test('removing a document keeps undo for pages deleted from other documents', async ({ page }) => {
+  await page.goto('./')
+  await page.setInputFiles('#file-input', [
+    { name: 'a.pdf', mimeType: 'application/pdf', buffer: await makePdf(2) },
+    { name: 'b.pdf', mimeType: 'application/pdf', buffer: await makePdf(2) },
+    { name: 'c.pdf', mimeType: 'application/pdf', buffer: await makePdf(2) },
+  ])
+  await expect(page.locator('.page-card')).toHaveCount(6)
+  // 刪除 b.pdf 與 c.pdf 各一頁，再移除 c.pdf：只剩 b.pdf 的那一頁可以復原。
+  await page.locator('.page-check').nth(2).click()
+  await page.locator('.page-check').nth(4).click()
+  await page.click('[data-action="delete-selected"]')
+  await expect(page.locator('#toast')).toContainText('已刪除 2 頁')
+  await page.click('[data-action="remove-document"][aria-label="移除 c.pdf"]')
+  await expect(page.locator('#toast')).toContainText('已刪除 1 頁')
+  await page.click('.toast-action')
+  await expect(page.locator('.page-card')).toHaveCount(4)
+  await expect(page.locator('#document-stats')).toContainText('共 4 頁，來自 2 份文件')
+  await expect(page.locator('.page-caption', { hasText: 'b.pdf' })).toHaveCount(2)
+
+  // 若被移除的正是刪除頁面的來源，復原提示直接關閉，不留下無效的按鈕。
+  await page.click('[data-action="select-all"]') // 復原後被選取的頁面先全選
+  await page.click('[data-action="select-all"]') // 再取消全選
+  await page.locator('.page-check').nth(0).click()
+  await page.click('[data-action="delete-selected"]')
+  await page.click('[data-action="remove-document"][aria-label="移除 a.pdf"]')
+  await expect(page.locator('#toast')).not.toHaveClass(/toast-visible/)
+})
+
+test('files added while others are loading are queued in order', async ({ page }) => {
+  await page.goto('./')
+  // 記錄頁尾每一次的文字，確認讀取提示不會在全部讀完前消失。
+  await page.evaluate(() => {
+    const stats = document.querySelector('#document-stats')!
+    window.__statsLog = []
+    new MutationObserver(() => window.__statsLog.push(stats.textContent ?? '')).observe(stats, { childList: true, characterData: true, subtree: true })
+  })
+  const big = await makePdf(600)
+  const small = await makePdf(1)
+  // 選檔後不等讀取完成就立刻拖入第二個檔案。
+  await page.setInputFiles('#file-input', [{ name: 'big.pdf', mimeType: 'application/pdf', buffer: big }])
+  await page.evaluate((bytes) => {
+    const dataTransfer = new DataTransfer()
+    dataTransfer.items.add(new File([new Uint8Array(bytes)], 'small.pdf', { type: 'application/pdf' }))
+    window.dispatchEvent(new DragEvent('drop', { dataTransfer, cancelable: true }))
+  }, [...small])
+  await expect(page.locator('#document-stats')).toContainText('/ 2')
+  await expect(page.locator('#document-stats')).toHaveText('共 601 頁，來自 2 份文件', { timeout: 30_000 })
+  expect(await page.$$eval('.source-details strong', (names) => names.map((name) => name.textContent))).toEqual(['big.pdf', 'small.pdf'])
+  const totals = (await page.evaluate(() => window.__statsLog)).filter((text) => text.startsWith('共'))
+  expect(totals).toEqual(['共 601 頁，來自 2 份文件'])
 })
