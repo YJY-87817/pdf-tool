@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PageRangeError, formatPageRange, parsePageRange } from './page-range.js'
+import { PageRangeError, formatPageRange, parsePageRange } from './page-range'
 
 describe('parsePageRange', () => {
   it('parses single pages and ranges into sorted unique 0-based indexes', () => {

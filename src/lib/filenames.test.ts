@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { exportFileName, zipEntryName } from './filenames.js'
+import { exportFileName, zipEntryName } from './filenames'
 
 const now = new Date(2026, 10, 12, 9, 5)
 

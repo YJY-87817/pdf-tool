@@ -1,13 +1,18 @@
 import './app.css'
-import { app, fileInput, pageGrid, splitDialog } from './dom.js'
-import { exportFileName, zipEntryName } from './lib/filenames.js'
-import { PageRangeError, formatPageRange, parsePageRange } from './lib/page-range.js'
-import { reorderPages, restorePages, shiftPages } from './lib/reorder.js'
-import { createPdf, loadPdfRuntime } from './pdf-runtime.js'
-import { renderAll, renderPages, renderStatus, setBusy, setLoadingText, setProgress, showToast } from './render.js'
-import { createId, nextColorIndex, pruneEmptyDocuments, state } from './state.js'
+import { app, fileInput, pageGrid, pageRangeInput, requireElement, splitDialog } from './dom'
+import { exportFileName, zipEntryName } from './lib/filenames'
+import { PageRangeError, formatPageRange, parsePageRange } from './lib/page-range'
+import { reorderPages, restorePages, shiftPages, type RemovedEntry } from './lib/reorder'
+import { createPdf, loadPdfRuntime } from './pdf-runtime'
+import { renderAll, renderPages, renderStatus, setBusy, setLoadingText, setProgress, showToast } from './render'
+import { createId, findDocument, nextColorIndex, pruneEmptyDocuments, state, type PageItem, type SourceDocument } from './state'
 
-async function addFiles(fileCollection) {
+function isEncryptedError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  return error.name === 'PasswordException' || error.constructor.name === 'EncryptedPDFError' || /encrypted/i.test(error.message)
+}
+
+async function addFiles(fileCollection: Iterable<File>): Promise<void> {
   const pdfFiles = [...fileCollection].filter((file) => file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'))
   if (pdfFiles.length === 0) {
     showToast('請選擇 PDF 檔案。', true)
@@ -29,18 +34,14 @@ async function addFiles(fileCollection) {
         standardFontDataUrl: `${assetBase}standard_fonts/`,
         wasmUrl: `${assetBase}wasm/`,
       })
-      let pdfJs
-      let pdfLib
-      try {
-        // 不使用 ignoreEncryption：加密檔案必須被拒絕，否則匯出的頁面內容會損毀。
-        ;[pdfJs, pdfLib] = await Promise.all([loadingTask.promise, PDFDocument.load(bytes)])
-      } catch (loadError) {
-        loadingTask.destroy()
+      // 不使用 ignoreEncryption：加密檔案必須被拒絕，否則匯出的頁面內容會損毀。
+      const [pdfJs, pdfLib] = await Promise.all([loadingTask.promise, PDFDocument.load(bytes)]).catch((loadError: unknown) => {
+        void loadingTask.destroy()
         throw loadError
-      }
+      })
       const documentId = createId()
       const colorIndex = nextColorIndex()
-      const sourceDoc = { id: documentId, colorIndex, name: file.name, size: bytes.byteLength, pageCount: pdfJs.numPages, pdfJs, loadingTask, pdfLib }
+      const sourceDoc: SourceDocument = { id: documentId, colorIndex, name: file.name, size: bytes.byteLength, pageCount: pdfJs.numPages, pdfJs, loadingTask, pdfLib }
       state.documents.push(sourceDoc)
       for (let sourceIndex = 0; sourceIndex < sourceDoc.pageCount; sourceIndex += 1) {
         state.pages.push({ id: createId(), documentId, sourceIndex, rotation: 0 })
@@ -48,8 +49,7 @@ async function addFiles(fileCollection) {
       addedCount += 1
       renderAll()
     } catch (error) {
-      const encrypted = error?.name === 'PasswordException' || error?.constructor?.name === 'EncryptedPDFError' || /encrypted/i.test(error?.message ?? '')
-      failures.push(`「${file.name}」${encrypted ? '有密碼保護' : '檔案損毀或格式不符'}`)
+      failures.push(`「${file.name}」${isEncryptedError(error) ? '有密碼保護' : '檔案損毀或格式不符'}`)
       console.error(error)
     }
   }
@@ -64,7 +64,7 @@ async function addFiles(fileCollection) {
   }
 }
 
-function togglePage(pageId) {
+function togglePage(pageId: string): void {
   if (state.selectedPages.has(pageId)) state.selectedPages.delete(pageId)
   else state.selectedPages.add(pageId)
   const card = pageGrid.querySelector(`[data-page-id="${pageId}"]`)
@@ -76,7 +76,7 @@ function togglePage(pageId) {
   renderStatus()
 }
 
-function removeDocument(documentId) {
+function removeDocument(documentId: string): void {
   if (state.busy) return
   finalizeUndo()
   state.pages = state.pages.filter((page) => page.documentId !== documentId)
@@ -88,19 +88,23 @@ function removeDocument(documentId) {
 // ---- 刪除與復原 ----
 // 刪除後保留被刪頁面一段時間；期間來源文件不釋放，期限過後才真正清理。
 const UNDO_WINDOW_MS = 8000
-let undo = null
+interface PendingUndo {
+  entries: RemovedEntry<PageItem>[]
+  timer: ReturnType<typeof setTimeout>
+}
+let undo: PendingUndo | null = null
 
-function finalizeUndo() {
+function finalizeUndo(): void {
   if (!undo) return
   clearTimeout(undo.timer)
   undo = null
   pruneEmptyDocuments()
 }
 
-function deleteSelectedPages() {
+function deleteSelectedPages(): void {
   if (state.selectedPages.size === 0) return
   finalizeUndo()
-  const entries = []
+  const entries: RemovedEntry<PageItem>[] = []
   state.pages.forEach((page, index) => {
     if (state.selectedPages.has(page.id)) entries.push({ page, index })
   })
@@ -111,7 +115,7 @@ function deleteSelectedPages() {
   showToast(`已刪除 ${entries.length} 頁。`, false, UNDO_WINDOW_MS, { label: '復原', onClick: undoDelete })
 }
 
-function undoDelete() {
+function undoDelete(): void {
   if (!undo || state.busy) return
   const { entries } = undo
   clearTimeout(undo.timer)
@@ -124,36 +128,36 @@ function undoDelete() {
 
 document.addEventListener('keydown', (event) => {
   if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.key.toLowerCase() !== 'z') return
-  if (event.target.closest('input, textarea, [contenteditable]') || splitDialog.open) return
+  if ((event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]')) || splitDialog.open) return
   if (!undo) return
   event.preventDefault()
   undoDelete()
 })
 
 // 工具列的「前移／後移」：觸控與鍵盤都能用，重用 shiftPages。
-function shiftSelected(direction) {
+function shiftSelected(direction: -1 | 1): void {
   const shifted = shiftPages(state.pages, state.selectedPages, direction)
   if (!shifted) return
   state.pages = shifted
   renderPages()
   renderStatus()
   const first = state.pages.find((page) => state.selectedPages.has(page.id))
-  pageGrid.querySelector(`[data-page-id="${first.id}"]`)?.scrollIntoView({ block: 'nearest' })
+  if (first) pageGrid.querySelector(`[data-page-id="${first.id}"]`)?.scrollIntoView({ block: 'nearest' })
 }
 
-function getDefaultSplitRange() {
+function getDefaultSplitRange(): string {
   const selectedNumbers = state.pages
     .map((page, index) => (state.selectedPages.has(page.id) ? index + 1 : null))
-    .filter((pageNumber) => pageNumber !== null)
+    .filter((pageNumber): pageNumber is number => pageNumber !== null)
   return selectedNumbers.length ? formatPageRange(selectedNumbers) : `1-${state.pages.length}`
 }
 
-function sourceNamesOf(pages) {
-  return pages.map((page) => state.documents.find((sourceDoc) => sourceDoc.id === page.documentId)?.name ?? '頁序')
+function sourceNamesOf(pages: readonly PageItem[]): string[] {
+  return pages.map((page) => findDocument(page.documentId)?.name ?? '頁序')
 }
 
-function downloadFile(contents, filename, mimeType) {
-  const url = URL.createObjectURL(new Blob([contents], { type: mimeType }))
+function downloadFile(contents: Uint8Array, filename: string, mimeType: string): void {
+  const url = URL.createObjectURL(new Blob([contents as Uint8Array<ArrayBuffer>], { type: mimeType }))
   const link = document.createElement('a')
   link.href = url
   link.download = filename
@@ -165,7 +169,7 @@ function downloadFile(contents, filename, mimeType) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
-async function exportMergedPdf() {
+async function exportMergedPdf(): Promise<void> {
   if (state.pages.length === 0 || state.busy) return
   setBusy(true, '正在整理頁面並匯出…')
   try {
@@ -182,11 +186,11 @@ async function exportMergedPdf() {
   }
 }
 
-async function splitPdf() {
+async function splitPdf(): Promise<void> {
   try {
-    const pages = parsePageRange(document.querySelector('#page-range').value, state.pages.length).map((index) => state.pages[index])
+    const pages = parsePageRange(pageRangeInput.value, state.pages.length).map((index) => state.pages[index])
     if (pages.length === 0) throw new PageRangeError('請至少指定一頁。')
-    const mode = document.querySelector('input[name="split-mode"]:checked').value
+    const mode = requireElement<HTMLInputElement>('input[name="split-mode"]:checked').value
     setBusy(true, '正在拆分 PDF…')
 
     if (mode === 'zip') {
@@ -225,20 +229,21 @@ async function splitPdf() {
 }
 
 app.addEventListener('click', (event) => {
-  const actionButton = event.target.closest('[data-action]')
-  const card = event.target.closest('.page-card')
+  if (!(event.target instanceof Element)) return
+  const actionButton = event.target.closest<HTMLElement>('[data-action]')
+  const card = event.target.closest<HTMLElement>('.page-card')
 
   if (card && !actionButton) {
-    togglePage(card.dataset.pageId)
+    if (card.dataset.pageId) togglePage(card.dataset.pageId)
     return
   }
   if (!actionButton) return
 
   const { action, documentId, pageId } = actionButton.dataset
   if (action === 'add-files') fileInput.click()
-  if (action === 'toggle-page') togglePage(pageId)
-  if (action === 'remove-document') removeDocument(documentId)
-  if (state.busy && ['rotate-selected', 'delete-selected', 'select-all', 'open-split'].includes(action)) return
+  if (action === 'toggle-page' && pageId) togglePage(pageId)
+  if (action === 'remove-document' && documentId) removeDocument(documentId)
+  if (state.busy && ['rotate-selected', 'delete-selected', 'select-all', 'open-split'].includes(action ?? '')) return
   if (action === 'rotate-selected') {
     state.pages.forEach((page) => {
       if (state.selectedPages.has(page.id)) page.rotation = (page.rotation + 90) % 360
@@ -254,49 +259,55 @@ app.addEventListener('click', (event) => {
     renderPages()
     renderStatus()
   }
-  if (action === 'merge') exportMergedPdf()
+  if (action === 'merge') void exportMergedPdf()
   if (action === 'open-split') {
-    document.querySelector('#page-range').value = getDefaultSplitRange()
-    document.querySelector('#page-range-help').textContent = state.selectedPages.size
+    pageRangeInput.value = getDefaultSplitRange()
+    requireElement('#page-range-help').textContent = state.selectedPages.size
       ? `已帶入勾選的 ${state.selectedPages.size} 頁`
       : '例如：1-3, 5'
     splitDialog.showModal()
   }
   if (action === 'close-split') splitDialog.close()
-  if (action === 'confirm-split') splitPdf()
+  if (action === 'confirm-split') void splitPdf()
 })
 
-document.querySelector('#page-range').addEventListener('keydown', (event) => {
+pageRangeInput.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !state.busy) {
     event.preventDefault()
-    splitPdf()
+    void splitPdf()
   }
 })
 
 fileInput.addEventListener('change', async () => {
-  await addFiles(fileInput.files)
+  await addFiles(fileInput.files ?? [])
   fileInput.value = ''
 })
 
 // 依游標在卡片左半或右半，決定插入點在目標之前或之後。
-function dropSide(event, target) {
+function dropSide(event: MouseEvent, target: Element): 'before' | 'after' {
   const bounds = target.getBoundingClientRect()
   return event.clientX > bounds.left + bounds.width / 2 ? 'after' : 'before'
 }
 
-function clearDropIndicators() {
+function clearDropIndicators(): void {
   pageGrid.querySelectorAll('.is-drop-before, .is-drop-after').forEach((card) => card.classList.remove('is-drop-before', 'is-drop-after'))
 }
 
+// 事件目標若是元素，回傳最近的頁面卡片。
+function cardFromEvent(event: Event): HTMLElement | null {
+  return event.target instanceof Element ? event.target.closest<HTMLElement>('.page-card') : null
+}
+
 pageGrid.addEventListener('dragstart', (event) => {
-  const card = event.target.closest('.page-card')
-  if (!card) return
-  state.draggedPageId = card.dataset.pageId
+  const card = cardFromEvent(event)
+  const pageId = card?.dataset.pageId
+  if (!card || !pageId || !event.dataTransfer) return
+  state.draggedPageId = pageId
   card.classList.add('is-dragging')
   event.dataTransfer.effectAllowed = 'move'
-  event.dataTransfer.setData('text/plain', state.draggedPageId)
+  event.dataTransfer.setData('text/plain', pageId)
   // 一次拖多頁時，拖影顯示頁數。
-  if (state.selectedPages.has(state.draggedPageId) && state.selectedPages.size > 1) {
+  if (state.selectedPages.has(pageId) && state.selectedPages.size > 1) {
     const badge = document.createElement('div')
     badge.className = 'drag-badge'
     badge.textContent = `${state.selectedPages.size} 頁`
@@ -313,7 +324,7 @@ pageGrid.addEventListener('dragend', () => {
 })
 
 pageGrid.addEventListener('dragover', (event) => {
-  const target = event.target.closest('.page-card')
+  const target = cardFromEvent(event)
   if (!target || !state.draggedPageId || target.dataset.pageId === state.draggedPageId) return
   event.preventDefault()
   const side = dropSide(event, target)
@@ -324,16 +335,17 @@ pageGrid.addEventListener('dragover', (event) => {
 
 pageGrid.addEventListener('drop', (event) => {
   if (state.busy) return
-  const target = event.target.closest('.page-card')
-  if (!target || !state.draggedPageId || target.dataset.pageId === state.draggedPageId) return
+  const target = cardFromEvent(event)
+  const targetId = target?.dataset.pageId
+  if (!target || !targetId || !state.draggedPageId || targetId === state.draggedPageId) return
   event.preventDefault()
   const placeAfter = dropSide(event, target) === 'after'
   clearDropIndicators()
-  movePages(state.draggedPageId, target.dataset.pageId, placeAfter)
+  movePages(state.draggedPageId, targetId, placeAfter)
 })
 
 // 拖曳已選取的頁面時，會一併移動所有已選取的頁面。
-function movePages(draggedId, targetId, placeAfter) {
+function movePages(draggedId: string, targetId: string, placeAfter: boolean): void {
   const reordered = reorderPages(state.pages, state.selectedPages, draggedId, targetId, placeAfter)
   if (!reordered) return
   state.pages = reordered
@@ -343,17 +355,17 @@ function movePages(draggedId, targetId, placeAfter) {
 
 // 鍵盤替代方案：在頁面的選取按鈕上按 Alt + 左右方向鍵，移動該頁。
 pageGrid.addEventListener('keydown', (event) => {
-  const check = event.target.closest('.page-check')
+  const check = event.target instanceof Element ? event.target.closest<HTMLElement>('.page-check') : null
   if (!check || !event.altKey || state.busy || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return
   event.preventDefault()
-  const pageId = check.dataset.pageId
+  const { pageId } = check.dataset
   const index = state.pages.findIndex((page) => page.id === pageId)
   const neighbor = index + (event.key === 'ArrowRight' ? 1 : -1)
-  if (neighbor < 0 || neighbor >= state.pages.length) return
+  if (index < 0 || neighbor < 0 || neighbor >= state.pages.length) return
   ;[state.pages[index], state.pages[neighbor]] = [state.pages[neighbor], state.pages[index]]
   renderPages()
   renderStatus()
-  pageGrid.querySelector(`.page-check[data-page-id="${pageId}"]`)?.focus()
+  pageGrid.querySelector<HTMLElement>(`.page-check[data-page-id="${pageId}"]`)?.focus()
   showToast(`已移到第 ${neighbor + 1} 頁。`)
 })
 

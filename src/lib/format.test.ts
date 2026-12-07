@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { formatBytes } from './format.js'
+import { formatBytes } from './format'
 
 it('formats sizes', () => {
   expect(formatBytes(0)).toBe('1 KB')

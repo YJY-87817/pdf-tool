@@ -1,7 +1,7 @@
 export class PageRangeError extends Error {}
 
 // 把全形與常見的中文標點正規化，讓中文輸入法下打的範圍也能使用。
-function normalizeRangeText(value) {
+function normalizeRangeText(value: string): string {
   return value
     .normalize('NFKC')
     .replace(/[，、；;]/g, ',')
@@ -9,8 +9,8 @@ function normalizeRangeText(value) {
 }
 
 // 回傳 0 起算、遞增排序、不重複的頁面索引。
-export function parsePageRange(value, pageCount) {
-  const indexes = new Set()
+export function parsePageRange(value: string, pageCount: number): number[] {
+  const indexes = new Set<number>()
   const parts = normalizeRangeText(value).split(',').map((part) => part.trim()).filter(Boolean)
   for (const part of parts) {
     const match = part.match(/^(\d+)(?:\s*-\s*(\d+))?$/)
@@ -24,8 +24,8 @@ export function parsePageRange(value, pageCount) {
   return [...indexes].sort((left, right) => left - right)
 }
 
-export function formatPageRange(pageNumbers) {
-  const ranges = []
+export function formatPageRange(pageNumbers: readonly number[]): string {
+  const ranges: [number, number][] = []
   for (const pageNumber of pageNumbers) {
     const last = ranges.at(-1)
     if (last && pageNumber === last[1] + 1) last[1] = pageNumber
