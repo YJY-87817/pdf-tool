@@ -12,6 +12,7 @@ export interface ToastAction {
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 
 export function showToast(message: string, isError = false, duration = 3200, action: ToastAction | null = null): void {
+  toast.inert = false
   toast.textContent = message
   toast.classList.toggle('toast-actionable', Boolean(action))
   if (action) {
@@ -20,7 +21,7 @@ export function showToast(message: string, isError = false, duration = 3200, act
     button.className = 'toast-action'
     button.textContent = action.label
     button.addEventListener('click', () => {
-      toast.classList.remove('toast-visible')
+      hideToast()
       action.onClick()
     })
     toast.append(button)
@@ -28,7 +29,14 @@ export function showToast(message: string, isError = false, duration = 3200, act
   toast.classList.toggle('toast-error', isError)
   toast.classList.add('toast-visible')
   clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => toast.classList.remove('toast-visible'), duration)
+  toastTimer = setTimeout(hideToast, duration)
+}
+
+// 淡出期間文字仍看得到，但按鈕要立刻失效：不能再被點到，也不能被 Tab 聚焦。
+export function hideToast(): void {
+  clearTimeout(toastTimer)
+  toast.classList.remove('toast-visible')
+  toast.inert = true
 }
 
 export function setBusy(busy: boolean, message = ''): void {

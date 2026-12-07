@@ -254,7 +254,8 @@ button { color: inherit; }
 /* Toast */
 .toast { position: fixed; z-index: 5; left: 50%; bottom: 66px; max-width: calc(100vw - 32px); padding: 12px 18px; border-radius: 10px; background: var(--ink); box-shadow: var(--overlay-shadow); color: var(--bg); font-size: 16px; opacity: 0; pointer-events: none; transform: translate(-50%, 8px); transition: opacity 180ms ease, transform 180ms ease; }
 .toast-visible { opacity: 1; transform: translate(-50%, 0); }
-.toast-actionable { display: flex; align-items: center; gap: 14px; pointer-events: auto; }
+.toast-actionable { display: flex; align-items: center; gap: 14px; }
+.toast-visible.toast-actionable { pointer-events: auto; }
 .toast-action { padding: 4px 10px; border: 1px solid currentcolor; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; font: inherit; font-weight: 600; }
 .toast-action:hover { background: rgb(255 255 255 / 16%); }
 .toast-error { background: var(--danger); color: #fff; }

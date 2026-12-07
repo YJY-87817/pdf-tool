@@ -38,14 +38,15 @@
 
 ### P1：功能錯誤
 
-#### E1. 復原期限過後，看不見的提示仍會攔截點擊與鍵盤焦點 — 已實測
+#### E1. 復原期限過後，看不見的提示仍會攔截點擊與鍵盤焦點 — 已實測，已修正
 
 - 位置：`src/render.ts` 的 `showToast`、`src/app.css` 的 `.toast-actionable`
 - 現象：刪除頁面後出現「已刪除 n 頁。復原」。8 秒後提示淡出，但只移除了 `toast-visible`，`toast-actionable`（`pointer-events: auto`）還在，看不見的「復原」按鈕也還在。實測期限過後，畫面底部中央約 200×58 px 的範圍點下去，命中的仍是 `#toast`，底下的頁面卡片點不到；用 Tab 也會停在這顆看不見的按鈕上。
 - 修正：隱藏提示時一併移除 `toast-actionable` 和按鈕（`toastTimer` 到期與點擊「復原」時都要做）；或把 `pointer-events: auto` 只套在 `.toast-visible.toast-actionable`，並對隱藏中的提示加上 `inert`。
 - 驗收：期限過後 `document.elementFromPoint` 在原提示位置命中底下的內容；Tab 不會停在隱藏的按鈕上。
+- 修正結果：`hideToast` 隱藏提示時設定 `inert`；`pointer-events: auto` 只套用在顯示中的 `.toast-visible.toast-actionable`。e2e：`undo toast stops intercepting clicks after it expires`。
 
-#### E2. 移除來源文件後，「復原」按鈕仍顯示但已失效，刪除的頁面無聲消失 — 已實測
+#### E2. 移除來源文件後，「復原」按鈕仍顯示但已失效，刪除的頁面無聲消失 — 已實測，已修正
 
 - 位置：`src/main.ts` 的 `removeDocument`（呼叫 `finalizeUndo`）
 - 現象：刪除 b.pdf 的一頁後，在復原期限內移除 a.pdf：`finalizeUndo` 清掉了復原資料，但提示仍顯示「已刪除 1 頁。復原」。按下「復原」沒有任何反應，也沒有任何說明。
@@ -53,15 +54,17 @@
   1. 移除文件時只丟掉屬於該文件的復原項目，其餘仍可復原（較符合預期）。
   2. 若要維持現狀，`finalizeUndo` 時一併關閉復原提示（與 E1 共用同一個「隱藏提示」函式）。
 - 驗收：上述操作後，按「復原」能找回 b.pdf 的那一頁；或提示已關閉、不再出現失效按鈕。
+- 修正結果：採用做法 1。`removeDocument` 只釋放被移除的文件，並從復原清單拿掉它的頁面，提示上的頁數隨之更新；清單變空時直接關閉提示。e2e：`removing a document keeps undo for pages deleted from other documents`。
 
 ### P2：體驗與正確性
 
-#### E3. 同時加入多批檔案時，讀取提示提早消失 — 已實測
+#### E3. 同時加入多批檔案時，讀取提示提早消失 — 已實測，已修正
 
 - 位置：`src/main.ts` 的 `addFiles`、`fileInput` 的 `change` 與 `window` 的 `drop`
 - 現象：大檔案還在讀取時，再拖入一個小檔案，兩次 `addFiles` 會交錯執行。小檔案讀完時呼叫 `setLoadingText('')`，頁尾變成「共 1 頁，來自 1 份文件」，但前一批的大檔案其實還在讀取。來源文件加入的順序也會和使用者加入的順序不同（實測先拖入的 big1.pdf 排在後拖入的 small.pdf 之後）。
 - 修正：把 `addFiles` 串成佇列（保留一個 `Promise` 鏈，新的一批接在後面），讀取提示改顯示佇列的總進度；順序也就和加入順序一致。
 - 驗收：讀取大檔時再拖入小檔，頁尾持續顯示讀取進度直到全部完成；側欄順序與加入順序相同。
+- 修正結果：`addFiles` 把每一批排進佇列依序讀取，進度顯示所有批次的總數（例如「正在讀取 2 / 2」），全部讀完才清除；選檔後立刻清空 file input。e2e：`files added while others are loading are queued in order`。
 
 #### E4. 只限制權限的加密 PDF 被當成「有密碼保護」拒絕 — 程式碼判讀
 
@@ -128,7 +131,7 @@
 
 | 階段 | 內容 | 項目 | 規模 |
 | --- | --- | --- | --- |
-| 6 | 復原提示與加入檔案的狀態 | E1、E2、E3，以及 E11 的對應測試 | 小 |
+| 6 | 復原提示與加入檔案的狀態 | E1、E2、E3，以及 E11 的對應測試（已完成） | 小 |
 | 7 | 記憶體與效能 | E6、E7、E8 | 中 |
 | 8 | 收尾 | E4、E5、E9、E10、E12 | 小 |
 
