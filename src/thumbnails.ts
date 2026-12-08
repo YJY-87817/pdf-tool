@@ -75,6 +75,7 @@ async function drawCardThumbnail(card: HTMLElement): Promise<void> {
   let pdfPage: PDFPageProxy | undefined
   const offscreen = document.createElement('canvas')
   try {
+    loading.classList.remove('is-error') // 重試時先回到載入狀態
     pdfPage = await source.pdfJs.getPage(page.sourceIndex + 1)
     if (!isStillWanted(card, key)) return
     const baseViewport = pdfPage.getViewport({ scale: 1 })
@@ -109,8 +110,9 @@ async function drawCardThumbnail(card: HTMLElement): Promise<void> {
     // 卡片捲出範圍、被移除或旋轉時，cancelThumbnail 會中止繪製；這不是錯誤。
     if (error instanceof Error && error.name === 'RenderingCancelledException') return
     console.error(error)
+    releaseThumbnail(card) // 不要在錯誤提示底下留著舊角度的縮圖
     loading.hidden = false
-    loading.innerHTML = '<span class="preview-error">無法預覽</span>'
+    loading.classList.add('is-error')
   } finally {
     offscreen.width = 0 // 立即釋放離屏 canvas，只留下卡片上的一份。
     // 釋放 pdf.js 為這一頁保留的解析結果與圖片；之後要重畫時會重新解析。

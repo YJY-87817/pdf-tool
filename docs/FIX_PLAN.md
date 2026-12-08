@@ -66,19 +66,20 @@
 - 驗收：讀取大檔時再拖入小檔，頁尾持續顯示讀取進度直到全部完成；側欄順序與加入順序相同。
 - 修正結果：`addFiles` 把每一批排進佇列依序讀取，進度顯示所有批次的總數（例如「正在讀取 2 / 2」），全部讀完才清除；選檔後立刻清空 file input。e2e：`files added while others are loading are queued in order`。
 
-#### E4. 只限制權限的加密 PDF 被當成「有密碼保護」拒絕 — 程式碼判讀
+#### E4. 只限制權限的加密 PDF 被當成「有密碼保護」拒絕 — 已實測，已修正
 
 - 位置：`src/main.ts` 的 `addFiles`、`isEncryptedError`
 - 現象：很多 PDF 帶有 `/Encrypt`，但只限制列印或編輯，沒有開啟密碼（帳單、公文常見）。pdf.js 能直接開啟這類檔案，pdf-lib 1.17.1 則一律丟出 `EncryptedPDFError`，所以檔案被拒絕，提示卻寫「有密碼保護」，使用者明明不用密碼就能開啟，會覺得莫名其妙。
 - 修正：pdf.js 開檔成功、只有 pdf-lib 判定加密時，改用另一句提示，例如「已加密（限制編輯或列印），目前無法處理」，README 的已知限制也一併寫清楚。是否支援這類檔案屬於新功能，見文末「不在這次範圍」。
 - 驗收：用 qpdf 產生「無開啟密碼、有擁有者密碼」的 PDF，加入時顯示新的提示文字。
-- 進度：E6 之後改由 pdf.js 的 `EncryptFilterName` 判斷加密，這類檔案仍被拒絕，提示也仍是「有密碼保護」。測試檔已有 `e2e/fixtures/owner-only-encrypted.pdf`，改提示時只需調整測試的預期文字。
+- 修正結果：`loadFailureReason` 區分兩種情況：需要密碼才能開啟（pdf.js `PasswordException`）顯示「有密碼保護」；不需密碼即可開啟但帶有加密（pdf.js 回報 `EncryptFilterName`）顯示「已加密（限制編輯或列印），目前無法處理」。這類檔案仍不支援，README 的已知限制補充說明。e2e：`rejects encrypted PDFs, including ones that open without a password`（測試檔以 pypdf 產生）。
 
-#### E5. 鍵盤 `Alt + ←/→` 只移動聚焦的那一頁，和工具列、拖曳的行為不一致 — 程式碼判讀
+#### E5. 鍵盤 `Alt + ←/→` 只移動聚焦的那一頁，和工具列、拖曳的行為不一致 — 程式碼判讀，已修正
 
 - 位置：`src/main.ts` 的 `pageGrid` `keydown` 處理
 - 現象：拖曳與「前移／後移」都會一起移動所有已選取的頁面，`Alt + ←/→` 卻只交換聚焦的那一頁，即使它屬於多頁選取也一樣。
 - 修正：聚焦的頁面在選取中時改呼叫 `shiftPages`（與工具列共用），否則維持只移動單頁。
+- 修正結果：兩種情況都改用 `shiftPages`；多頁移動時提示「已移動 n 頁，此頁在第 m 頁」（n 是實際移動的頁數，選取範圍碰到邊界時可能少於選取數），焦點留在原本的按鈕上。e2e：`Alt + arrow keys move every selected page together`。
 
 ### P3：效能與記憶體
 
@@ -109,30 +110,33 @@
 
 ### P4：工程品質
 
-#### E9. 縮圖失敗後的狀態不會復原 — 程式碼判讀
+#### E9. 縮圖失敗後的狀態不會復原 — 程式碼判讀，已修正
 
 - 位置：`src/thumbnails.ts` 的 `drawCardThumbnail`、`releaseThumbnail`
 - 現象：繪製失敗時，`.preview-loading` 的內容被換成「無法預覽」且不再還原。之後卡片捲出再捲回時，`releaseThumbnail` 顯示的是這段錯誤文字而不是載入動畫；重試成功後錯誤文字也只是被隱藏。
 - 修正：錯誤訊息改用獨立元素或 class 切換，開始繪製時重設回載入狀態。
+- 修正結果：載入動畫與「無法預覽」都是固定的元素，以 `.preview-loading.is-error` 切換；每次開始繪製都先移除 `is-error`；繪製失敗時一併清掉舊縮圖，避免錯誤提示底下還是舊角度的畫面。以暫時讓第一次繪製失敗的方式手動驗證：失敗時只顯示「無法預覽」，旋轉觸發重繪成功後錯誤狀態清除。沒有自動化測試（正常 PDF 無法穩定觸發繪製失敗）。
 
-#### E10. 開發用相依套件有已知弱點，多個套件有新版 — 已實測
+#### E10. 開發用相依套件有已知弱點，多個套件有新版 — 已實測，已修正
 
 - 位置：`package.json`、`package-lock.json`
 - 現象：`npm audit` 回報 4 項（1 critical、3 moderate），都來自 ESLint 的相依套件（`cross-spawn`、`minimatch`），只在開發與 CI 使用；`npm audit --omit=dev` 為 0，上線網站不受影響。另外 `vite` 8.4.1、`eslint` 10.16.0、`lucide` 1.88.0、`@playwright/test` 1.65.2、`vitest` 5.1.2 都有新版。
 - 修正：`npm audit fix` 並升級上述套件，跑完整檢查（含 e2e）後合併。`typescript` 7 是主要版本更新，另案評估。
+- 修正結果：在現有主版本內升級 `vite` 8.4.2、`vitest` 5.1.2、`eslint` 10.16.0、`typescript-eslint` 8.75.0、`globals` 17.15.0、`lucide` 1.89.0，並執行 `npm audit fix`；`npm audit` 為 0。`@playwright/test` 暫留 1.63.0：開發環境預裝的 Chromium 對應 1.63，升級後無法在本機跑 e2e；它沒有已知弱點，之後與瀏覽器一起升級。`typescript` 7、`@types/node` 26 仍另案評估。
 
-#### E11. 端對端測試缺少幾個關鍵情境 — 程式碼判讀
+#### E11. 端對端測試缺少幾個關鍵情境 — 程式碼判讀，已修正
 
 - 位置：`e2e/smoke.spec.ts`
 - 現象：目前沒有測到：中文（未內嵌字型）PDF 的縮圖、加密 PDF 被拒絕的提示、ZIP 拆分的檔案內容、復原期限過後的狀態（E1）、移除文件與復原的互動（E2）。A1、E1、E2 這類問題回歸時不會被 CI 發現。
 - 修正：與 E1、E2 一起補上對應測試；測試用 PDF 以 pdf-lib 產生或放進 `e2e/fixtures/`。
-- 進度：E1、E2、E3、加密 PDF（含只限制權限的檔案，`e2e/fixtures/`）與 ZIP 拆分已有測試。中文縮圖仍未涵蓋。
+- 修正結果：E1、E2、E3、加密 PDF（含只限制權限的檔案）、ZIP 拆分與中文縮圖都已有測試。中文縮圖測試使用 reportlab `UnicodeCIDFont('MSung-Light')` 產生的 `e2e/fixtures/cjk-cid-font.pdf`，檢查縮圖的深色像素比例；拿掉 `cMapUrl` 時此測試會失敗（比例為 0）。
 
-#### E12. 沒有 Content Security Policy — 程式碼判讀
+#### E12. 沒有 Content Security Policy — 程式碼判讀，已修正
 
 - 位置：`index.html`
 - 現象：「不會向第三方發出請求」目前只靠程式碼自律和 e2e 檢查，瀏覽器層沒有強制。
 - 修正：加上 `<meta http-equiv="Content-Security-Policy">`，例如 `default-src 'self'; img-src 'self' blob: data:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'`；需確認 pdf.js worker、wasm 與 Vite 開發伺服器都能正常運作（開發模式可只在建置時注入）。
+- 修正結果：`vite.config.ts` 的 `contentSecurityPolicy` 外掛只在建置時把 CSP 注入 `index.html`，開發伺服器不受影響。政策比上面的例子更嚴：`style-src 'self'`（不需要 `'unsafe-inline'`）、`script-src 'self' 'wasm-unsafe-eval'`（pdf.js 解碼器）、`connect-src 'self'`、`object-src 'none'`、`form-action 'none'`。meta 形式不支援 `frame-ancestors`，GitHub Pages 也無法設定回應標頭。每個 e2e 測試結束時都會檢查頁面有 CSP、且沒有發生任何 `securitypolicyviolation`；故意把 `style-src` 改成 `'none'` 時測試會失敗。
 
 ### 建議的執行順序
 
@@ -140,7 +144,7 @@
 | --- | --- | --- | --- |
 | 6 | 復原提示與加入檔案的狀態 | E1、E2、E3，以及 E11 的對應測試（已完成） | 小 |
 | 7 | 記憶體與效能 | E6、E7、E8（已完成） | 中 |
-| 8 | 收尾 | E4、E5、E9、E10、E12 | 小 |
+| 8 | 收尾 | E4、E5、E9、E10、E11（中文縮圖）、E12（已完成） | 小 |
 
 - 階段 6 都是使用者會直接碰到的問題，改動集中在 `main.ts` 與 `render.ts`，先修。
 - E6 改變了來源文件的保存方式，會影響 E4 的加密判斷，所以 E4 排在 E6 之後。
