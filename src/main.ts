@@ -7,8 +7,12 @@ import { SourceReadError, createPdf, loadPdfRuntime, type PdfLibCache } from './
 import { hideToast, renderAll, renderPages, renderStatus, setBusy, setLoadingText, setProgress, showToast } from './render'
 import { createId, findDocument, nextColorIndex, pruneEmptyDocuments, state, type PageItem, type SourceDocument } from './state'
 
-function isEncryptedError(error: unknown): boolean {
-  return error instanceof EncryptedPdfError || (error instanceof Error && error.name === 'PasswordException')
+// 加入失敗的原因，顯示在提示中。
+function loadFailureReason(error: unknown): string {
+  if (error instanceof Error && error.name === 'PasswordException') return '有密碼保護'
+  // pdf.js 不需密碼就能開啟，但檔案帶有加密（常見於只限制列印或編輯的檔案）。
+  if (error instanceof EncryptedPdfError) return '已加密（限制編輯或列印），目前無法處理'
+  return '檔案損毀或格式不符'
 }
 
 // 匯出失敗時的提示：來源檔案有問題時指出是哪一份，其餘給通用訊息。
@@ -82,7 +86,7 @@ async function loadFiles(pdfFiles: File[]): Promise<void> {
         await loadFile(file)
         addedCount += 1
       } catch (error) {
-        failures.push(`「${file.name}」${isEncryptedError(error) ? '有密碼保護' : '檔案損毀或格式不符'}`)
+        failures.push(`「${file.name}」${loadFailureReason(error)}`)
         console.error(error)
       }
     }
@@ -418,20 +422,28 @@ function movePages(draggedId: string, targetId: string, placeAfter: boolean): vo
   renderStatus()
 }
 
-// 鍵盤替代方案：在頁面的選取按鈕上按 Alt + 左右方向鍵，移動該頁。
+// 鍵盤替代方案：在頁面的選取按鈕上按 Alt + 左右方向鍵移動頁面。
+// 該頁在選取中時，與工具列的「前移／後移」一樣移動所有選取的頁面；否則只移動這一頁。
 pageGrid.addEventListener('keydown', (event) => {
   const check = event.target instanceof Element ? event.target.closest<HTMLElement>('.page-check') : null
   if (!check || !event.altKey || state.busy || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return
   event.preventDefault()
   const { pageId } = check.dataset
-  const index = state.pages.findIndex((page) => page.id === pageId)
-  const neighbor = index + (event.key === 'ArrowRight' ? 1 : -1)
-  if (index < 0 || neighbor < 0 || neighbor >= state.pages.length) return
-  ;[state.pages[index], state.pages[neighbor]] = [state.pages[neighbor], state.pages[index]]
+  if (!pageId) return
+  const direction = event.key === 'ArrowRight' ? 1 : -1
+  const movingIds = state.selectedPages.has(pageId) ? state.selectedPages : new Set([pageId])
+  const shifted = shiftPages(state.pages, movingIds, direction)
+  if (!shifted) return
+  // 選取範圍碰到邊界時只有部分頁面能移動，提示要以實際移動的頁數為準。
+  const before = new Map(state.pages.map((page, index) => [page.id, index]))
+  const movedCount = shifted.filter((page, index) => movingIds.has(page.id) && before.get(page.id) !== index).length
+  state.pages = shifted
   renderPages()
   renderStatus()
   pageGrid.querySelector<HTMLElement>(`.page-check[data-page-id="${pageId}"]`)?.focus()
-  showToast(`已移到第 ${neighbor + 1} 頁。`)
+  const position = state.pages.findIndex((page) => page.id === pageId) + 1
+  const focusedMoved = before.get(pageId) !== position - 1
+  showToast(movedCount === 1 && focusedMoved ? `已移到第 ${position} 頁。` : `已移動 ${movedCount} 頁，此頁在第 ${position} 頁。`)
 })
 
 window.addEventListener('dragover', (event) => {

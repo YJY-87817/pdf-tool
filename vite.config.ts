@@ -34,7 +34,35 @@ function pdfjsAssets(): Plugin {
   }
 }
 
+// 建置後的頁面加上 Content Security Policy：資源只能來自本站，讓「不向第三方發出請求」由瀏覽器強制執行。
+// 只在建置時注入：Vite 開發伺服器的 HMR 需要行內 script。
+// - script-src 'wasm-unsafe-eval'：pdf.js 的 JPEG 2000／JBIG2 解碼器是 WebAssembly。
+// - img-src blob: data:：pdf.js 與 lucide 圖示可能使用 blob／data URL 的圖片。
+// meta 形式不支援 frame-ancestors，GitHub Pages 也無法設定回應標頭，所以沒有列入。
+export const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "style-src 'self'",
+  "img-src 'self' blob: data:",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "worker-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'none'",
+].join('; ')
+
+function contentSecurityPolicy(): Plugin {
+  return {
+    name: 'content-security-policy',
+    apply: 'build',
+    transformIndexHtml: () => [
+      { tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content: CONTENT_SECURITY_POLICY }, injectTo: 'head-prepend' },
+    ],
+  }
+}
+
 export default defineConfig({
   base: BASE,
-  plugins: [pdfjsAssets()],
+  plugins: [pdfjsAssets(), contentSecurityPolicy()],
 })

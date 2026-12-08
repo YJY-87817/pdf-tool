@@ -91,7 +91,7 @@ export function createCard(page: PageItem): HTMLElement {
   card.dataset.pageId = page.id
   card.innerHTML = `
     <div class="page-preview">
-      <div class="preview-loading"><span></span></div>
+      <div class="preview-loading"><span class="preview-spinner"></span><span class="preview-error">無法預覽</span></div>
       <canvas class="page-canvas" role="img"></canvas>
       <button class="page-check" type="button" data-action="toggle-page" data-page-id="${page.id}" aria-pressed="false">
         <i data-lucide="check"></i>

@@ -210,8 +210,10 @@ button { color: inherit; }
 .page-canvas { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; border-radius: 2px; background: #fff; box-shadow: var(--page-shadow); transition: box-shadow 140ms ease, transform 140ms ease; }
 .page-card:hover .page-canvas { box-shadow: var(--page-shadow-hover); transform: translateY(-1px); }
 .preview-loading { position: absolute; inset: 0; display: grid; place-items: center; }
-.preview-loading > span:not(.preview-error) { width: 18px; height: 18px; border: 2px solid var(--line-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin 750ms linear infinite; }
-.preview-error { color: var(--muted); font-size: 14px; }
+.preview-spinner { width: 18px; height: 18px; border: 2px solid var(--line-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin 750ms linear infinite; }
+.preview-error { display: none; color: var(--muted); font-size: 14px; }
+.preview-loading.is-error .preview-spinner { display: none; }
+.preview-loading.is-error .preview-error { display: block; }
 .page-check { position: absolute; top: 8px; left: 8px; width: 28px; height: 28px; display: grid; place-items: center; border: 1.5px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: transparent; cursor: pointer; opacity: 0; transition: opacity 120ms ease, background 120ms ease, border-color 120ms ease; }
 .page-check svg { width: 17px; height: 17px; }
 .page-card:hover .page-check, .page-check:focus-visible, .page-card.is-selected .page-check, .page-grid:has(.is-selected) .page-check { opacity: 1; }

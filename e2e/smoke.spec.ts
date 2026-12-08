@@ -7,8 +7,24 @@ declare global {
   interface Window {
     __cards: HTMLElement[]
     __statsLog: string[]
+    __cspViolations: string[]
   }
 }
+
+// 每個測試都檢查：建置後的頁面有 CSP，且整個操作過程沒有任何資源被 CSP 擋下。
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__cspViolations = []
+    document.addEventListener('securitypolicyviolation', (event) => {
+      window.__cspViolations.push(`${event.effectiveDirective} ${event.blockedURI}`)
+    })
+  })
+})
+
+test.afterEach(async ({ page }) => {
+  expect(await page.locator('meta[http-equiv="Content-Security-Policy"]').count()).toBe(1)
+  expect(await page.evaluate(() => window.__cspViolations)).toEqual([])
+})
 
 async function makePdf(pageCount: number): Promise<Buffer> {
   const doc = await PDFDocument.create()
@@ -201,7 +217,7 @@ test('rejects encrypted PDFs, including ones that open without a password', asyn
     { name: 'ok.pdf', mimeType: 'application/pdf', buffer: await makePdf(1) },
   ])
   await expect(page.locator('#toast')).toContainText('2 個無法讀取')
-  await expect(page.locator('#toast')).toContainText('「owner-only-encrypted.pdf」有密碼保護')
+  await expect(page.locator('#toast')).toContainText('「owner-only-encrypted.pdf」已加密（限制編輯或列印），目前無法處理')
   await expect(page.locator('#toast')).toContainText('「password-encrypted.pdf」有密碼保護')
   await expect(page.locator('.page-card')).toHaveCount(1)
 })
@@ -237,6 +253,62 @@ test('thumbnails keep up after scrolling quickly through a long document', async
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
   const last = page.locator('.page-card').last()
   await expect.poll(() => last.locator('canvas').evaluate((canvas: HTMLCanvasElement) => canvas.width), { timeout: 15_000 }).toBeGreaterThan(0)
-  await expect(page.locator('.preview-error')).toHaveCount(0)
+  await expect(page.locator('.preview-loading.is-error')).toHaveCount(0)
   expect(pageErrors).toEqual([])
+})
+
+test('Alt + arrow keys move every selected page together', async ({ page }) => {
+  await page.goto('./')
+  await page.setInputFiles('#file-input', [{ name: 'a.pdf', mimeType: 'application/pdf', buffer: await makePdf(5) }])
+  await expect(page.locator('.page-card')).toHaveCount(5)
+  const ids = () => page.locator('.page-card').evaluateAll((cards) => cards.map((card) => (card as HTMLElement).dataset.pageId))
+  const original = await ids()
+
+  // 選取第 1、2 頁後，在第 2 頁按 Alt + →：兩頁一起後移一格。
+  await page.locator('.page-check').nth(0).click()
+  await page.locator('.page-check').nth(1).click()
+  await page.locator('.page-check').nth(1).focus()
+  await page.keyboard.press('Alt+ArrowRight')
+  expect(await ids()).toEqual([original[2], original[0], original[1], original[3], original[4]])
+  await expect(page.locator('#toast')).toContainText('已移動 2 頁')
+  await expect(page.locator(`.page-check[data-page-id="${original[1]}"]`)).toBeFocused()
+
+  // 選取範圍碰到邊界時，提示只算實際移動的頁數。
+  await page.click('[data-action="select-all"]')
+  await page.click('[data-action="select-all"]')
+  await page.locator('.page-check').nth(0).click()
+  await page.locator('.page-check').nth(2).click()
+  await page.locator('.page-check').nth(0).focus()
+  await page.keyboard.press('Alt+ArrowLeft')
+  expect(await ids()).toEqual([original[2], original[1], original[0], original[3], original[4]])
+  await expect(page.locator('#toast')).toContainText('已移動 1 頁，此頁在第 1 頁')
+  await page.click('[data-action="select-all"]')
+  await page.click('[data-action="select-all"]')
+
+  // 未選取的頁面只移動自己。
+  await page.locator(`.page-check[data-page-id="${original[4]}"]`).focus()
+  await page.keyboard.press('Alt+ArrowLeft')
+  expect(await ids()).toEqual([original[2], original[1], original[0], original[4], original[3]])
+})
+
+test('renders thumbnails of PDFs that use non-embedded Chinese fonts', async ({ page }) => {
+  const consoleWarnings: string[] = []
+  page.on('console', (message) => {
+    if (/cMap|standardFontDataUrl|wasmUrl/i.test(message.text())) consoleWarnings.push(message.text())
+  })
+  await page.goto('./')
+  // 以 reportlab 的 UnicodeCIDFont('MSung-Light') 產生：字型未內嵌，需要 cMap 才畫得出文字。
+  const buffer = await readFile(new URL('./fixtures/cjk-cid-font.pdf', import.meta.url))
+  await page.setInputFiles('#file-input', [{ name: 'cjk.pdf', mimeType: 'application/pdf', buffer }])
+  const canvas = page.locator('.page-card canvas').first()
+  await expect.poll(() => canvas.evaluate((element: HTMLCanvasElement) => element.width), { timeout: 15_000 }).toBeGreaterThan(0)
+  // 文字有畫出來時，會有相當比例的深色像素；空白頁幾乎為 0。
+  const darkRatio = await canvas.evaluate((element: HTMLCanvasElement) => {
+    const { data } = element.getContext('2d')!.getImageData(0, 0, element.width, element.height)
+    let dark = 0
+    for (let i = 0; i < data.length; i += 4) if (data[i] + data[i + 1] + data[i + 2] < 384) dark += 1
+    return dark / (data.length / 4)
+  })
+  expect(darkRatio).toBeGreaterThan(0.02)
+  expect(consoleWarnings).toEqual([])
 })
