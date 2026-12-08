@@ -12,14 +12,12 @@
 ### 驗證結果
 請只勾選實際執行且成功的項目；未執行請說明原因。
 
-```bash
-npm ci
-npm run typecheck
-npm run lint
-npm test
-npm run build
-npm run test:e2e
-```
+- [ ] `npm ci`
+- [ ] `npm run typecheck`
+- [ ] `npm run lint`
+- [ ] `npm test`
+- [ ] `npm run build`
+- [ ] `npm run test:e2e`
 
 手動驗收／測試資料：
 <!-- 寫明環境、操作步驟、預期與實際結果；沒有請填未執行 -->
