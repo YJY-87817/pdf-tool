@@ -7,7 +7,10 @@ import { RuntimeLoadError, SourceReadError, createPdf, loadPdfRuntime, type PdfL
 import { clearToastAction, renderAll, renderPages, renderStatus, setBusy, setLoadingText, setProgress, showToast } from './render'
 import { createId, findDocument, nextColorIndex, pruneEmptyDocuments, state, type PageItem, type SourceDocument } from './state'
 
-const RUNTIME_LOAD_MESSAGE = '程式元件載入失敗，請檢查網路連線後再試；若仍失敗，請重新整理頁面。'
+// 部分瀏覽器（例如 Chrome 153）會記住下載失敗的模組，同一頁內再試也不會重新下載，所以要請使用者重新整理。
+const RUNTIME_LOAD_MESSAGE = '程式元件載入失敗，請確認網路連線後重新整理頁面，再重新加入檔案。'
+// 匯出時已經有編排好的頁面，重新整理會全部清除，所以先建議不會遺失編排的做法。
+const EXPORT_RUNTIME_LOAD_MESSAGE = '程式元件載入失敗，請確認網路連線後再試一次。若仍失敗，可先用「擷取為一份 PDF」或「合併並匯出」保存結果，再重新整理頁面（會清除目前的編排）。'
 
 // 模組下載失敗，或 pdf.js 的 worker 檔案下載失敗（pdf.js 沒有專屬的錯誤類別，只能看訊息）。
 function isRuntimeLoadError(error: unknown): boolean {
@@ -26,7 +29,7 @@ function loadFailureReason(error: unknown): string {
 // 匯出失敗時的提示：來源檔案有問題時指出是哪一份，其餘給通用訊息。
 function exportErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof SourceReadError) return error.message
-  if (isRuntimeLoadError(error)) return RUNTIME_LOAD_MESSAGE
+  if (isRuntimeLoadError(error)) return EXPORT_RUNTIME_LOAD_MESSAGE
   return fallback
 }
 

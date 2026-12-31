@@ -331,12 +331,14 @@ test('split errors are shown inside the dialog', async ({ page }) => {
   await expect(error).toBeHidden()
   await expect(page.locator('#page-range')).not.toHaveAttribute('aria-invalid')
 
-  // 模組載入失敗也顯示在對話框裡；恢復連線後可直接再試。
+  // 模組載入失敗也顯示在對話框裡，並提醒重新整理會清除編排（舊版 Chrome 不會重新下載失敗過的模組）。
   await page.route(/assets\/jszip/, (route) => route.abort())
   await page.check('input[name="split-mode"][value="zip"]')
   await page.click('[data-action="confirm-split"]')
   await expect(error).toContainText('程式元件載入失敗')
-  await page.unroute(/assets\/jszip/)
+  await expect(error).toContainText('會清除目前的編排')
+  // 對話框仍可操作：改用不需要該模組的輸出方式，不必重新整理就能完成。
+  await page.check('input[name="split-mode"][value="extract"]')
   await Promise.all([page.waitForEvent('download'), page.click('[data-action="confirm-split"]')])
   await expect(page.locator('#split-dialog')).toBeHidden()
 })
