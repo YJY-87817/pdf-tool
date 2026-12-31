@@ -6,47 +6,79 @@ import { cancelThumbnail, thumbKey, thumbObserver } from './thumbnails'
 
 export interface ToastAction {
   label: string
+  /** 按鈕附在其他訊息上時的文字，要能單獨看懂。 */
+  standaloneLabel: string
   onClick: () => void
 }
 
+interface PendingToast {
+  message: string
+  action: ToastAction
+  expiresAt: number
+}
+
 let toastTimer: ReturnType<typeof setTimeout> | undefined
+// 仍在期限內的操作（復原）。期間出現其他提示時，按鈕會附在新提示上；新提示結束後再換回原本的提示。
+let pendingToast: PendingToast | null = null
+const MIN_RESTORE_MS = 500 // 剩餘時間太短就不換回原本的提示，避免一閃而過
 
 export function showToast(message: string, isError = false, duration = 3200, action: ToastAction | null = null): void {
+  if (action) pendingToast = { message, action, expiresAt: Date.now() + duration }
+  const hadFocus = toast.contains(document.activeElement) // 按鈕會重建，鍵盤焦點要跟著移過去
   toast.inert = false
   toast.textContent = message
-  toast.classList.toggle('toast-actionable', Boolean(action))
-  if (action) {
+  toast.classList.toggle('toast-actionable', Boolean(pendingToast))
+  if (pendingToast) {
+    const { action: pendingAction } = pendingToast
     const button = document.createElement('button')
     button.type = 'button'
     button.className = 'toast-action'
-    button.textContent = action.label
-    button.addEventListener('click', () => {
-      hideToast()
-      action.onClick()
-    })
+    button.textContent = action ? pendingAction.label : pendingAction.standaloneLabel
+    button.disabled = state.busy
+    button.addEventListener('click', () => pendingAction.onClick())
     toast.append(button)
+    if (hadFocus) button.focus()
   }
   toast.classList.toggle('toast-error', isError)
   toast.classList.add('toast-visible')
   clearTimeout(toastTimer)
-  toastTimer = setTimeout(hideToast, duration)
+  toastTimer = setTimeout(endToast, duration)
+}
+
+function endToast(): void {
+  const remaining = pendingToast ? pendingToast.expiresAt - Date.now() : 0
+  if (pendingToast && remaining >= MIN_RESTORE_MS) showToast(pendingToast.message, false, remaining, pendingToast.action)
+  else hideToast()
 }
 
 // 淡出期間文字仍看得到，但按鈕要立刻失效：不能再被點到，也不能被 Tab 聚焦。
-export function hideToast(): void {
+function hideToast(): void {
   clearTimeout(toastTimer)
   toast.classList.remove('toast-visible')
   toast.inert = true
 }
 
+// 操作已執行或失效：關閉它的提示；若目前顯示的是其他訊息，只拿掉按鈕。
+export function clearToastAction(): void {
+  if (!pendingToast) return
+  const isOwnToast = toast.firstChild?.textContent === pendingToast.message
+  pendingToast = null
+  if (isOwnToast) {
+    hideToast()
+    return
+  }
+  toast.querySelector('.toast-action')?.remove()
+  toast.classList.remove('toast-actionable')
+}
+
 export function setBusy(busy: boolean, message = ''): void {
   state.busy = busy
+  state.progressText = busy ? message : ''
   renderStatus()
   requireElement<HTMLButtonElement>('[data-action="confirm-split"]').disabled = busy
-  document.querySelectorAll<HTMLButtonElement>('.source-remove').forEach((button) => {
+  document.querySelectorAll<HTMLButtonElement>('.source-remove, .toast-action').forEach((button) => {
     button.disabled = busy
   })
-  if (message) requireElement('#selection-summary').textContent = message
 }
 
 export function renderFiles(): void {
@@ -166,9 +198,9 @@ export function renderStatus(): void {
   requireElement('#document-stats').textContent = state.loadingText || (state.pages.length
     ? `共 ${state.pages.length} 頁，來自 ${activeDocuments().length} 份文件`
     : '尚未加入文件')
-  requireElement('#selection-summary').textContent = selectedCount
+  requireElement('#selection-summary').textContent = state.progressText || (selectedCount
     ? `已選取 ${selectedCount} / ${state.pages.length} 頁`
-    : state.pages.length ? '點選頁面' : '尚未加入頁面'
+    : state.pages.length ? '點選頁面' : '尚未加入頁面')
   requireElement<HTMLButtonElement>('[data-action="move-earlier"]').disabled = selectedCount === 0 || state.busy
   requireElement<HTMLButtonElement>('[data-action="move-later"]').disabled = selectedCount === 0 || state.busy
   requireElement<HTMLButtonElement>('[data-action="rotate-selected"]').disabled = selectedCount === 0 || state.busy
@@ -194,5 +226,6 @@ export function setLoadingText(text: string): void {
 }
 
 export function setProgress(text: string): void {
-  requireElement('#selection-summary').textContent = text
+  state.progressText = text
+  renderStatus()
 }

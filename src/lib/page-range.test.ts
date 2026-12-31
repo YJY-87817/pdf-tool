@@ -15,6 +15,9 @@ describe('parsePageRange', () => {
     expect(parsePageRange('1、3', 5)).toEqual([0, 2])
     expect(parsePageRange('2～4', 5)).toEqual([1, 2, 3])
   })
+  it.each(['-', '~', '～', '\u301C', '\u2010', '\u2011', '\u2012', '\u2013', '\u2014', '\u2015', '\u2212', '－', '﹣'])('accepts %s as a range separator', (separator) => {
+    expect(parsePageRange(`2${separator}4`, 5)).toEqual([1, 2, 3])
+  })
   it('gives a dedicated message for reversed ranges', () => {
     expect(() => parsePageRange('3-1', 3)).toThrow(/顛倒/)
   })

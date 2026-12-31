@@ -1,11 +1,22 @@
 import './app.css'
-import { app, fileInput, pageGrid, pageRangeInput, requireElement, splitDialog } from './dom'
+import { app, fileInput, pageGrid, pageRangeInput, requireElement, splitDialog, splitError } from './dom'
 import { exportFileName, zipEntryName } from './lib/filenames'
 import { PageRangeError, formatPageRange, parsePageRange } from './lib/page-range'
 import { reorderPages, restorePages, shiftPages, type RemovedEntry } from './lib/reorder'
-import { SourceReadError, createPdf, loadPdfRuntime, type PdfLibCache } from './pdf-runtime'
-import { hideToast, renderAll, renderPages, renderStatus, setBusy, setLoadingText, setProgress, showToast } from './render'
+import { RuntimeLoadError, SourceReadError, createPdf, loadPdfRuntime, type PdfLibCache } from './pdf-runtime'
+import { clearToastAction, renderAll, renderPages, renderStatus, setBusy, setLoadingText, setProgress, showToast } from './render'
 import { createId, findDocument, nextColorIndex, pruneEmptyDocuments, state, type PageItem, type SourceDocument } from './state'
+
+// 部分瀏覽器（例如 Chrome 153）會記住下載失敗的模組，同一頁內再試也不會重新下載，所以要請使用者重新整理。
+const RUNTIME_LOAD_MESSAGE = '程式元件載入失敗，請確認網路連線後重新整理頁面，再重新加入檔案。'
+// 匯出時已經有編排好的頁面，重新整理會全部清除，所以先建議不會遺失編排的做法。
+const EXPORT_RUNTIME_LOAD_MESSAGE = '程式元件載入失敗，請確認網路連線後再試一次。若仍失敗，可先用「擷取為一份 PDF」或「合併並匯出」保存結果，再重新整理頁面（會清除目前的編排）。'
+
+// 模組下載失敗，或 pdf.js 的 worker 檔案下載失敗（pdf.js 沒有專屬的錯誤類別，只能看訊息）。
+function isRuntimeLoadError(error: unknown): boolean {
+  return error instanceof RuntimeLoadError
+    || (error instanceof Error && error.message.startsWith('Setting up fake worker failed'))
+}
 
 // 加入失敗的原因，顯示在提示中。
 function loadFailureReason(error: unknown): string {
@@ -18,6 +29,7 @@ function loadFailureReason(error: unknown): string {
 // 匯出失敗時的提示：來源檔案有問題時指出是哪一份，其餘給通用訊息。
 function exportErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof SourceReadError) return error.message
+  if (isRuntimeLoadError(error)) return EXPORT_RUNTIME_LOAD_MESSAGE
   return fallback
 }
 
@@ -78,6 +90,7 @@ async function loadFile(file: File): Promise<void> {
 async function loadFiles(pdfFiles: File[]): Promise<void> {
   let addedCount = 0
   const failures: string[] = []
+  let notLoadedCount = 0 // 因程式元件載入失敗而沒有加入，不是檔案的問題
   try {
     for (const file of pdfFiles) {
       loadProgress.done += 1
@@ -86,7 +99,8 @@ async function loadFiles(pdfFiles: File[]): Promise<void> {
         await loadFile(file)
         addedCount += 1
       } catch (error) {
-        failures.push(`「${file.name}」${loadFailureReason(error)}`)
+        if (isRuntimeLoadError(error)) notLoadedCount += 1
+        else failures.push(`「${file.name}」${loadFailureReason(error)}`)
         console.error(error)
       }
     }
@@ -99,9 +113,11 @@ async function loadFiles(pdfFiles: File[]): Promise<void> {
     }
   }
 
-  if (failures.length > 0) {
+  if (failures.length > 0 || notLoadedCount > 0) {
     const added = addedCount > 0 ? `已加入 ${addedCount} 個 PDF；` : ''
-    showToast(`${added}${failures.length} 個無法讀取：${failures.join('、')}。`, true, 8000)
+    const unreadable = failures.length > 0 ? `${failures.length} 個無法讀取：${failures.join('、')}。` : ''
+    const notLoaded = notLoadedCount > 0 ? `${notLoadedCount} 個未加入：${RUNTIME_LOAD_MESSAGE}` : ''
+    showToast(`${added}${unreadable}${notLoaded}`, true, 8000)
   } else if (addedCount > 0) {
     showToast(`已加入 ${addedCount} 個 PDF。`)
   }
@@ -146,11 +162,12 @@ function finalizeUndo(): void {
   if (!undo) return
   clearTimeout(undo.timer)
   undo = null
+  clearToastAction()
   pruneEmptyDocuments()
 }
 
 function showUndoToast(count: number, duration: number): void {
-  showToast(`已刪除 ${count} 頁。`, false, duration, { label: '復原', onClick: undoDelete })
+  showToast(`已刪除 ${count} 頁。`, false, duration, { label: '復原', standaloneLabel: '復原刪除', onClick: undoDelete })
 }
 
 // 來源文件被移除後，它的頁面無法再復原：從復原清單拿掉，並更新提示上的頁數。
@@ -161,7 +178,7 @@ function dropUndoEntries(documentId: string): void {
   if (remaining.length === 0) {
     clearTimeout(undo.timer)
     undo = null
-    hideToast()
+    clearToastAction()
     return
   }
   undo.entries = remaining
@@ -187,6 +204,7 @@ function undoDelete(): void {
   const { entries } = undo
   clearTimeout(undo.timer)
   undo = null
+  clearToastAction()
   state.pages = restorePages(state.pages, entries)
   state.selectedPages = new Set(entries.map(({ page }) => page.id))
   renderAll()
@@ -253,7 +271,25 @@ async function exportMergedPdf(): Promise<void> {
   }
 }
 
+// 對話框開著時，外面的提示會被遮罩蓋住且無法操作，所以錯誤要顯示在對話框裡。
+function showSplitError(message: string, isRangeError: boolean): void {
+  if (!splitDialog.open) {
+    showToast(message, true)
+    return
+  }
+  splitError.textContent = message
+  if (!isRangeError) return
+  pageRangeInput.setAttribute('aria-invalid', 'true')
+  pageRangeInput.focus()
+}
+
+function clearSplitError(): void {
+  splitError.textContent = ''
+  pageRangeInput.removeAttribute('aria-invalid')
+}
+
 async function splitPdf(): Promise<void> {
+  clearSplitError()
   try {
     const pages = parsePageRange(pageRangeInput.value, state.pages.length).map((index) => state.pages[index])
     if (pages.length === 0) throw new PageRangeError('請至少指定一頁。')
@@ -262,7 +298,9 @@ async function splitPdf(): Promise<void> {
 
     if (mode === 'zip') {
       // JSZip 只有逐頁拆分才用得到，延後載入。
-      const { default: JSZip } = await import('jszip')
+      const { default: JSZip } = await import('jszip').catch((error: unknown) => {
+        throw new RuntimeLoadError('JSZip 載入失敗', { cause: error })
+      })
       const zip = new JSZip()
       const cache: PdfLibCache = new Map() // 每份來源只解析一次，不必每頁重來
       for (let index = 0; index < pages.length; index += 1) {
@@ -285,9 +323,9 @@ async function splitPdf(): Promise<void> {
     showToast(`已完成 ${pages.length} 頁拆分。`)
   } catch (error) {
     if (error instanceof PageRangeError) {
-      showToast(error.message, true)
+      showSplitError(error.message, true)
     } else {
-      showToast(exportErrorMessage(error, '拆分失敗，請再試一次。'), true)
+      showSplitError(exportErrorMessage(error, '拆分失敗，請再試一次。'), false)
       console.error(error)
     }
   } finally {
@@ -333,11 +371,14 @@ app.addEventListener('click', (event) => {
     requireElement('#page-range-help').textContent = state.selectedPages.size
       ? `已帶入勾選的 ${state.selectedPages.size} 頁`
       : '例如：1-3, 5'
+    clearSplitError()
     splitDialog.showModal()
   }
   if (action === 'close-split') splitDialog.close()
   if (action === 'confirm-split') void splitPdf()
 })
+
+pageRangeInput.addEventListener('input', clearSplitError)
 
 pageRangeInput.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !state.busy) {

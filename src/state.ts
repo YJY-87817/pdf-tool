@@ -27,6 +27,8 @@ export interface AppState {
   selectedPages: Set<string>
   draggedPageId: string | null
   busy: boolean
+  /** 匯出或拆分的進度，忙碌期間取代選取摘要。 */
+  progressText: string
   loadingText: string
 }
 
@@ -36,6 +38,7 @@ export const state: AppState = {
   selectedPages: new Set(),
   draggedPageId: null,
   busy: false,
+  progressText: '',
   loadingText: '',
 }
 

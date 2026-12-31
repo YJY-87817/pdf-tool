@@ -131,7 +131,8 @@ app.innerHTML = `
       <button class="icon-button" type="button" data-action="close-split" aria-label="關閉"><i data-lucide="x"></i></button>
     </div>
     <label class="field-label" for="page-range">頁碼範圍</label>
-    <input class="range-input" id="page-range" type="text" autocomplete="off" spellcheck="false">
+    <input class="range-input" id="page-range" type="text" autocomplete="off" spellcheck="false" aria-describedby="split-error page-range-help">
+    <p class="field-error" id="split-error" role="alert"></p>
     <p class="field-help" id="page-range-help">例如：1-3, 5</p>
     <fieldset class="split-options">
       <legend>輸出方式</legend>
@@ -158,4 +159,5 @@ export const pageGrid = requireElement<HTMLDivElement>('#page-grid')
 export const emptyState = requireElement<HTMLDivElement>('#empty-state')
 export const splitDialog = requireElement<HTMLDialogElement>('#split-dialog')
 export const pageRangeInput = requireElement<HTMLInputElement>('#page-range')
+export const splitError = requireElement<HTMLParagraphElement>('#split-error')
 export const toast = requireElement<HTMLDivElement>('#toast')
