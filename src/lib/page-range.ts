@@ -5,7 +5,7 @@ function normalizeRangeText(value: string): string {
   return value
     .normalize('NFKC')
     .replace(/[，、；;]/g, ',')
-    .replace(/[~～–—－﹣]/g, '-')
+    .replace(/[~\u301C\u2010-\u2015\u2212]/g, '-') // 波浪號、各種連字號與破折號、減號（全形 ～－ 已由 NFKC 轉換）
 }
 
 // 回傳 0 起算、遞增排序、不重複的頁面索引。

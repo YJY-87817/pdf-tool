@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import JSZip from 'jszip'
-import { PDFDocument } from 'pdf-lib'
+import { PDFDocument, PDFName, PDFNumber } from 'pdf-lib'
 
 declare global {
   interface Window {
@@ -311,4 +311,109 @@ test('renders thumbnails of PDFs that use non-embedded Chinese fonts', async ({ 
   })
   expect(darkRatio).toBeGreaterThan(0.02)
   expect(consoleWarnings).toEqual([])
+})
+
+const pdfFile = async (name: string, pageCount: number) => ({ name, mimeType: 'application/pdf', buffer: await makePdf(pageCount) })
+
+test('split errors are shown inside the dialog', async ({ page }) => {
+  await page.goto('./')
+  await page.setInputFiles('#file-input', [await pdfFile('a.pdf', 3)])
+  await expect(page.locator('.page-card')).toHaveCount(3)
+  await page.click('[data-action="open-split"]')
+  await page.fill('#page-range', '99')
+  await page.click('[data-action="confirm-split"]')
+  const error = page.locator('#split-dialog #split-error')
+  await expect(error).toHaveText('頁碼範圍需介於 1 到 3 頁。')
+  await expect(page.locator('#page-range')).toHaveAttribute('aria-invalid', 'true')
+  await expect(page.locator('#page-range')).toBeFocused()
+
+  await page.fill('#page-range', '1')
+  await expect(error).toBeHidden()
+  await expect(page.locator('#page-range')).not.toHaveAttribute('aria-invalid')
+
+  // 模組載入失敗也顯示在對話框裡；恢復連線後可直接再試。
+  await page.route(/assets\/jszip/, (route) => route.abort())
+  await page.check('input[name="split-mode"][value="zip"]')
+  await page.click('[data-action="confirm-split"]')
+  await expect(error).toContainText('程式元件載入失敗')
+  await page.unroute(/assets\/jszip/)
+  await Promise.all([page.waitForEvent('download'), page.click('[data-action="confirm-split"]')])
+  await expect(page.locator('#split-dialog')).toBeHidden()
+})
+
+for (const [name, pattern] of [['module', /assets\/pdf-[^/]*\.js/], ['worker', /assets\/pdf\.worker/]] as const) {
+  test(`a failed ${name} download is not reported as a damaged file`, async ({ page }) => {
+    await page.route(pattern, (route) => route.abort())
+    await page.goto('./')
+    await page.setInputFiles('#file-input', [await pdfFile('a.pdf', 1), await pdfFile('b.pdf', 1)])
+    await expect(page.locator('#toast')).toContainText('2 個未加入：程式元件載入失敗')
+    await expect(page.locator('#toast')).not.toContainText('檔案損毀')
+    await expect(page.locator('#document-stats')).toHaveText('尚未加入文件')
+  })
+}
+
+test('undo stays available while other messages are shown', async ({ page }) => {
+  await page.clock.install()
+  await page.goto('./')
+  await page.setInputFiles('#file-input', [await pdfFile('a.pdf', 4)])
+  await expect(page.locator('.page-card')).toHaveCount(4)
+  await page.locator('.page-check').nth(0).click()
+  await page.click('[data-action="delete-selected"]')
+  await page.locator('.page-check').nth(0).focus()
+  await page.keyboard.press('Alt+ArrowRight')
+  await expect(page.locator('#toast')).toContainText('已移到第 2 頁')
+  await expect(page.locator('.toast-action')).toHaveText('復原刪除')
+  // 新提示結束後換回原本的提示，按鈕仍可使用，鍵盤焦點也留在按鈕上。
+  await page.locator('.toast-action').focus()
+  await page.clock.runFor(3500)
+  await expect(page.locator('#toast')).toContainText('已刪除 1 頁')
+  await expect(page.locator('.toast-action')).toBeFocused()
+  await page.click('.toast-action')
+  await expect(page.locator('.page-card')).toHaveCount(4)
+  await expect(page.locator('#toast')).toHaveText('已復原 1 頁。')
+
+  // 復原期限在其他提示顯示期間到期：訊息留著，按鈕拿掉。
+  await page.click('[data-action="delete-selected"]')
+  await page.clock.runFor(7000)
+  await page.locator('.page-check').nth(0).focus()
+  await page.keyboard.press('Alt+ArrowRight')
+  await expect(page.locator('.toast-action')).toBeVisible()
+  await page.clock.runFor(1500)
+  await expect(page.locator('#toast')).toHaveClass(/toast-visible/)
+  await expect(page.locator('.toast-action')).toHaveCount(0)
+})
+
+test('exporting keeps its progress text and the undo button', async ({ page }) => {
+  await page.goto('./')
+  await page.setInputFiles('#file-input', [await pdfFile('a.pdf', 5)])
+  await expect(page.locator('.page-card')).toHaveCount(5)
+  await page.locator('.page-check').nth(0).click()
+  await page.click('[data-action="delete-selected"]')
+  // 在同一個工作內完成，匯出不可能在中途結束。
+  const during = await page.evaluate(() => {
+    document.querySelector<HTMLElement>('[data-action="merge"]')!.click()
+    document.querySelector<HTMLElement>('.page-check')!.click()
+    const undoButton = document.querySelector<HTMLButtonElement>('.toast-action')!
+    undoButton.click()
+    return { summary: document.querySelector('#selection-summary')!.textContent, undoDisabled: undoButton.disabled }
+  })
+  expect(during).toEqual({ summary: '正在整理頁面並匯出…', undoDisabled: true })
+  await expect(page.locator('#toast')).toContainText('已匯出 4 頁')
+  await expect(page.locator('#selection-summary')).toHaveText('已選取 1 / 4 頁')
+  await expect(page.locator('.toast-action')).toBeEnabled()
+  await page.click('.toast-action')
+  await expect(page.locator('.page-card')).toHaveCount(5)
+})
+
+test('exports pages whose /Rotate is not a multiple of 90', async ({ page }) => {
+  const doc = await PDFDocument.load(await makePdf(2))
+  doc.getPage(0).node.set(PDFName.of('Rotate'), PDFNumber.of(45))
+  await page.goto('./')
+  await page.setInputFiles('#file-input', [{ name: 'odd.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await doc.save()) }])
+  await expect(page.locator('.page-card')).toHaveCount(2)
+  await page.click('[data-action="select-all"]')
+  await page.click('[data-action="rotate-selected"]')
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('[data-action="merge"]')])
+  const output = await PDFDocument.load(await readFile(await download.path()))
+  expect(output.getPages().map((item) => item.getRotation().angle)).toEqual([90, 90])
 })

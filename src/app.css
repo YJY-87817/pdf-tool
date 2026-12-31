@@ -243,6 +243,9 @@ button { color: inherit; }
 .field-label, .split-options legend { display: block; margin-bottom: 8px; padding: 0; color: var(--ink); font-size: 16px; font-weight: 600; }
 .range-input { width: 100%; height: 50px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg); color: var(--ink); font-size: 18px; font-variant-numeric: tabular-nums; }
 .range-input:focus { border-color: var(--accent); outline: 3px solid var(--accent-soft); outline-offset: 0; }
+.field-error { margin: 8px 0 0; color: var(--danger); font-size: 15px; font-weight: 600; }
+.field-error:empty { display: none; }
+.range-input[aria-invalid="true"] { border-color: var(--danger); }
 .field-help { margin: 8px 0 22px; color: var(--muted); font-size: 15px; }
 .split-options { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; }
 .option-row { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; transition: border-color 120ms ease, background 120ms ease; }
@@ -259,7 +262,8 @@ button { color: inherit; }
 .toast-actionable { display: flex; align-items: center; gap: 14px; }
 .toast-visible.toast-actionable { pointer-events: auto; }
 .toast-action { padding: 4px 10px; border: 1px solid currentcolor; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; font: inherit; font-weight: 600; }
-.toast-action:hover { background: rgb(255 255 255 / 16%); }
+.toast-action:disabled { cursor: not-allowed; opacity: .5; }
+.toast-action:hover:not(:disabled) { background: rgb(255 255 255 / 16%); }
 .toast-error { background: var(--danger); color: #fff; }
 
 @keyframes arrive { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }

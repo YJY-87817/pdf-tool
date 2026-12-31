@@ -1,11 +1,17 @@
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
 import type { PDFDocument as PDFDocumentType, PDFPage, degrees as degreesType } from 'pdf-lib'
+import { combineRotation } from './lib/rotation'
 import { findDocument, type PageItem } from './state'
 
 export interface PdfRuntime {
   PDFDocument: typeof PDFDocumentType
   degrees: typeof degreesType
   pdfjs: typeof import('pdfjs-dist/legacy/build/pdf.mjs')
+}
+
+// 程式本身的模組下載失敗（斷線，或網站更新後舊分頁引用的檔案已不存在），與使用者的檔案無關。
+export class RuntimeLoadError extends Error {
+  name = 'RuntimeLoadError'
 }
 
 let pdfRuntimePromise: Promise<PdfRuntime> | undefined
@@ -16,7 +22,7 @@ export function loadPdfRuntime(): Promise<PdfRuntime> {
     return { PDFDocument: pdfLib.PDFDocument, degrees: pdfLib.degrees, pdfjs }
   }).catch((error: unknown) => {
     pdfRuntimePromise = undefined
-    throw error
+    throw new RuntimeLoadError('PDF 模組載入失敗', { cause: error })
   })
   return pdfRuntimePromise
 }
@@ -72,8 +78,7 @@ export async function createPdf(pages: readonly PageItem[], cache: PdfLibCache =
   for (const page of pages) {
     const copiedPage = copiedPages.get(`${page.documentId}:${page.sourceIndex}`)
     if (!copiedPage) throw new Error('複製頁面失敗。')
-    const rotation = ((copiedPage.getRotation().angle + page.rotation) % 360 + 360) % 360
-    copiedPage.setRotation(degrees(rotation))
+    copiedPage.setRotation(degrees(combineRotation(copiedPage.getRotation().angle, page.rotation)))
     output.addPage(copiedPage)
   }
   return output.save()
